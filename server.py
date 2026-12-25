@@ -1,4 +1,4 @@
-# POST BOT 16: video server. Video va dumaloq videoga watermark, qo'shiqqa nom va muqova qo'yadi,
+# POST BOT 17: video server. Video va dumaloq videoga watermark, qo'shiqqa nom va muqova qo'yadi,
 # matndan karta va kunlik ma'lumot rasmini chizadi, masjid rasmidan namoz vaqtini o'qiydi va tayyorini botga qaytaradi.
 # Render'da: BOT_TOKEN (shart). 20 MB dan katta video uchun: API_ID va API_HASH.
 # Token va kalitlar bu faylga YOZILMAYDI, faqat server sozlamalarida turadi.
@@ -11,7 +11,7 @@ BIG = API_ID.isdigit() and bool(API_HASH)
 API = os.environ.get("TG_API", "https://api.telegram.org")
 PRESET = os.environ.get("PRESET", "ultrafast")
 MB = 1024 * 1024
-VERSION = 16
+VERSION = 17
 MAX_MB = 200 if BIG else 20  # qabul qilinadigan video
 KEY = hashlib.sha256(("post-video:" + TOKEN).encode()).hexdigest()
 JOBS, LOCK, QUEUE = {}, threading.Lock(), queue.Queue()
@@ -433,10 +433,15 @@ def deg(n):
     return f"{'+' if n > 0 else '−' if n < 0 else ''}{abs(n)}°"
 
 
+CYR = {"kechasi": "кечаси", "kunduzi": "кундузи", "Shamol": "Шамол", "Yog'in": "Ёғин", "Yog'in kutilmaydi": "Ёғин кутилмайди", "mm": "мм", "m/s": "м/с", "so'm": "сўм", "kursi": "курси",
+       "oldingi kursga nisbatan": "олдинги курсга нисбатан", "o'zgarmadi": "ўзгармади", "Namoz": "Намоз", "Ob-havo": "Об-ҳаво", "Valyuta kursi": "Валюта курси", "Kurs": "Курс"}
+
+
 def draw_daily(j, bg, mark, out):
     """Kunlik ma'lumot: foydalanuvchi rasmi ustida shaffof oynalar. Rasm ko'rinib turadi."""
     from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps, ImageStat
     w, h = 1080, 1350
+    W_ = lambda t: CYR.get(t, t) if j.get("cyr") else t
     im = None
     if bg:
         try:
@@ -489,10 +494,10 @@ def draw_daily(j, bg, mark, out):
         span = wr - L
         sky(ink, wx["icon"], L + span * 0.25, y0 + 84, 140)
         d.text((L + span * 0.69, y0 + 66), deg(wx["day"]), font=font(74), fill="white", anchor="mm")
-        d.text((L + span * 0.69, y0 + 122), "kechasi " + deg(wx["night"]), font=font(26, False), fill=dim, anchor="mm")
+        d.text((L + span * 0.69, y0 + 122), W_("kechasi") + " " + deg(wx["night"]), font=font(26, False), fill=dim, anchor="mm")
         t = plain(wx["text"])
         d.text((L + span / 2, y0 + 168), t, font=fit(t, span - 40, 32, 20), fill="white", anchor="mm")
-        t = "" if wx.get("wind") is None else f"Shamol {wx['wind']} m/s" + (f"  Yog'in {str(wx['rain']).replace('.', ',')} mm" if wx.get("rain") else "")
+        t = "" if wx.get("wind") is None else f"{W_('Shamol')} {wx['wind']} {W_('m/s')}" + ("  " + W_("Yog'in") + f" {str(wx['rain']).replace('.', ',')} " + W_("mm") if wx.get("rain") else "")
         d.text((L + span / 2, y0 + 208), t, font=fit(t, span - 40, 24, 16, False), fill=dim, anchor="mm")
     if len(rates) > 1:  # ro'yxat: 2-4 ta valyuta
         step = (y1 - y0) / len(rates)
@@ -513,21 +518,21 @@ def draw_daily(j, bg, mark, out):
         r, c, up = rates[0], (rl + X) / 2, rates[0]["diff"]
         if up is None:
             y0 += 34  # farqi yozilmasa, o'rtaga tushadi
-        d.text((c, y0 + 44), r["name"] + " kursi", font=font(30, False), fill=dim, anchor="mm")
+        d.text((c, y0 + 44), r["name"] + " " + W_("kursi"), font=font(30, False), fill=dim, anchor="mm")
         f, g = font(68), font(28, False)
-        a, b = f.getlength(r["rate"]), g.getlength("so'm")
+        a, b = f.getlength(r["rate"]), g.getlength(W_("so'm"))
         x = c - (a + 12 + b) / 2
         d.text((x, y0 + 132), r["rate"], font=f, fill="white", anchor="ls")
-        d.text((x + a + 12, y0 + 132), "so'm", font=g, fill=dim, anchor="ls")
+        d.text((x + a + 12, y0 + 132), W_("so'm"), font=g, fill=dim, anchor="ls")
         if up:
-            t, f, col = f"{abs(up):.2f}".replace(".", ",") + " so'm", font(28), "#ffc2b4" if up > 0 else "#b6f5c4"
+            t, f, col = f"{abs(up):.2f}".replace(".", ",") + " " + W_("so'm"), font(28), "#ffc2b4" if up > 0 else "#b6f5c4"
             n = f.getlength(t)
             x = c - (n + 32) / 2
             d.polygon([(x, y0 + 182), (x + 22, y0 + 182), (x + 11, y0 + 163)] if up > 0 else [(x, y0 + 164), (x + 22, y0 + 164), (x + 11, y0 + 183)], fill=col)
             d.text((x + 32, y0 + 173), t, font=f, fill=col, anchor="lm")
-            d.text((c, y0 + 210), "oldingi kursga nisbatan", font=font(22, False), fill=dim, anchor="mm")
+            d.text((c, y0 + 210), W_("oldingi kursga nisbatan"), font=font(22, False), fill=dim, anchor="mm")
         elif up is not None:
-            d.text((c, y0 + 180), "o'zgarmadi", font=font(26, False), fill=dim, anchor="mm")
+            d.text((c, y0 + 180), W_("o'zgarmadi"), font=font(26, False), fill=dim, anchor="mm")
     if pray:
         t = plain(pray["title"])
         d.text((w / 2, p0 + 42), t, font=fit(t, X - L - 80, 34, 22), fill=gold, anchor="mm")
@@ -548,7 +553,7 @@ def draw_daily(j, bg, mark, out):
             mark = None
     if not mark:
         d.text((L, y), plain(j["brand"]), font=font(38), fill="white", anchor="lm")
-    src = [f"Namoz: {pray['src']}" if pray else "", "Ob-havo: MET Norway, CC BY 4.0" if wx else "", "Valyuta kursi: cbu.uz" if rates else ""]
+    src = [f"{W_('Namoz')}: {pray['src']}" if pray else "", W_("Ob-havo") + ": MET Norway, CC BY 4.0" if wx else "", W_("Valyuta kursi") + ": cbu.uz" if rates else ""]
     src = [x for x in src if x]
     for n, t in enumerate(src):
         d.text((X, y + (n - (len(src) - 1) / 2) * 29), plain(t), font=font(21, False), fill=(255, 255, 255, 225), anchor="rm")
@@ -556,6 +561,197 @@ def draw_daily(j, bg, mark, out):
     im.paste(Image.new("RGB", (w, h), (0, 4, 16)), (0, 0), ImageChops.offset(shade, 0, 2).point(lambda v: min(200, round(v * 1.1))))
     im.paste(ink, (0, 0), ink)
     im.save(out, quality=93)
+
+
+# ---------- Fon videosi: uzun videodan eng yaxshi bo'lakni qirqish ----------
+
+PIECE = 15  # soniya
+
+
+def pieces(src, d, dur):
+    """Bo'laklarning boshlanish vaqtlari, eng yaxshisi birinchi. Faqat kalit kadrlar ko'riladi, shuning uchun tez."""
+    from PIL import Image, ImageFilter, ImageStat
+    if dur <= PIECE + 2:
+        return [0]
+    log = ff("-skip_frame", "nokey", "-i", src, "-map", "0:v:0", "-vf", "scale=90:160,format=gray,showinfo", "-fps_mode", "passthrough", "-f", "rawvideo", f"{d}/k.raw")
+    at, shots, prev = [float(x) for x in re.findall(r"pts_time:([\d.]+)", log)], [], None
+    with open(f"{d}/k.raw", "rb") as f:
+        for t in at:
+            b = f.read(90 * 160)
+            if len(b) < 90 * 160:
+                break
+            im = Image.frombytes("L", (90, 160), b)
+            light = ImageStat.Stat(im).mean[0]
+            jump = 0 if prev is None else sum(abs(x - y) for x, y in zip(b[::7], prev[::7])) / len(b[::7])
+            shots.append((t, light, ImageStat.Stat(im.filter(ImageFilter.FIND_EDGES)).stddev[0], jump > 34))
+            prev = b
+    sharp = sorted(x[2] for x in shots)[len(shots) // 2] if shots else 1
+    cuts, rate = [x[0] for x in shots if x[3]], []
+    starts = {float(t) for t in range(0, int(dur - PIECE) + 1)} | {c + 0.1 for c in cuts if c + 0.1 + PIECE <= dur}
+    for t in starts:
+        inside = [x for x in shots if t <= x[0] <= t + PIECE] or [min(shots, key=lambda x: abs(x[0] - t))] if shots else []
+        if not inside:
+            rate.append((0, t)); continue
+        light = min(x[1] for x in inside)
+        score = min(1.6, sum(x[2] for x in inside) / len(inside) / max(sharp, 1)) - 0.8 * sum(t + 0.3 < c < t + PIECE - 0.3 for c in cuts)
+        score -= 1.5 if light < 14 else 0.4 if light < 30 else 0
+        rate.append((score - (0.05 if t < 1 else 0) - t * 1e-6, t))
+    out = []
+    for _, t in sorted(rate, reverse=True):
+        if all(abs(t - x) >= PIECE - 0.5 for x in out):
+            out.append(round(t, 1))
+    return out[:12]
+
+
+def cut_piece(src, j, d, tick):
+    dur = seconds(ff("-i", src, "-t", 0, "-f", "null", "-"))
+    if j.get("ss") is not None:
+        found, ss = [], max(0, min(float(j["ss"]), max(0, dur - 3)))
+    else:
+        found = pieces(src, d, dur)
+        ss = found[int(j.get("n") or 0) % len(found)]
+    out, thumb, n = f"{d}/piece.mp4", f"{d}/t.jpg", min(PIECE, dur - ss)
+    ff("-ss", ss, "-i", src, "-t", n, "-map", "0:v:0", "-map", "0:a:0?", "-vf", "scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,setsar=1,fps=30,format=yuv420p",
+       "-c:v", "libx264", "-preset", "veryfast", "-crf", 22, "-maxrate", 5_000_000, "-bufsize", 10_000_000, "-threads", 2, "-c:a", "aac", "-b:a", "128k", "-ac", 2, "-movflags", "+faststart", out, tick=tick, dur=n)
+    ff("-ss", min(1, n / 3), "-i", out, "-frames:v", 1, "-vf", "scale=-2:320", "-q:v", 5, thumb)
+    return out, thumb, n, {"ss": ss, "sec": round(n, 1), "count": len(found)}
+
+
+# ---------- Kunlik ma'lumot videoda: shaffof oynalar, yozuv harfma-harf chiqadi ----------
+
+def daily_video(j, clip, mark, sound, d, tick):
+    from PIL import Image, ImageDraw, ImageFilter, ImageStat
+    W, H, Q = 720, 1280, 2 / 3
+    dur, still = seconds(ff("-i", clip, "-t", 0, "-f", "null", "-")), f"{d}/still.png"
+    ff("-ss", min(1, dur / 3), "-i", clip, "-frames:v", 1, "-vf", f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H}", still)
+    gray = Image.open(still).convert("L")
+    F = lambda z, b=True: font(round(z * Q), b)
+    W_ = lambda t: CYR.get(t, t) if j.get("cyr") else t
+    gold, white, dim = (255, 214, 130, 255), (255, 255, 255, 255), (255, 255, 255, 238)
+    wx, rates, pray = j.get("wx"), (j.get("rates") or [])[:4], j.get("namoz")
+    top = round((372 if wx else 130) * Q)
+    low = round((210 if not rates else 300 if len(rates) < 3 else 410) * Q)
+    dark = lambda box: round(min(150, max(62, 62 + (ImageStat.Stat(gray.crop(box)).mean[0] - 50) * 0.62)))  # yorug' videoda to'qroq
+    pa, pc = dark((0, 0, W, top)), dark((0, H - low, W, H))
+    base, icons, frame = (Image.new("RGBA", (W, H)) for _ in range(3))
+    g = ImageDraw.Draw(base)
+    line = round(282 * Q) if wx else top
+    g.rectangle((0, 0, W, line), fill=(8, 20, 46, pa))
+    if wx:
+        g.rectangle((0, line, W, top), fill=(8, 20, 46, min(170, pa + 22)))
+    g.rectangle((0, H - low, W, H), fill=(8, 20, 46, pc))
+    for y in {line, top - 1, H - low}:
+        g.line((0, y, W, y), fill=(255, 214, 130, 170), width=2)
+    text = []  # boshlanish, yozuv, x (chap), y, shrift, rang, harf/soniya
+
+    def fit(t, room, z, bold=True):
+        while z > 16 and F(z, bold).getlength(t) > room * Q:
+            z -= 2
+        return F(z, bold)
+
+    def mid(at, x, y, t, f, c=white, cps=18):
+        text.append((at, t, x * Q - f.getlength(t) / 2, y * Q, f, c, cps))
+
+    def left(at, x, y, t, f, c=white):
+        text.append((at, t, x * Q, y * Q, f, c, 18))
+
+    t = plain(j["date"])
+    if wx:
+        sky(icons, wx["icon"], round(160 * Q), round(140 * Q), round(200 * Q))
+        mid(0.5, 665, 62, t, fit(t, 780, 46), gold)
+        for at, x, n, name in ((1.3, 490, wx["day"], "kunduzi"), (1.7, 840, wx["night"], "kechasi")):
+            mid(at, x, 160, deg(n), F(124))
+            mid(at + 0.1, x, 246, W_(name), F(30, False), dim)
+        rain = "" if wx.get("wind") is None and not wx.get("rain") else W_("Yog'in") + f" {str(wx['rain']).replace('.', ',')} " + W_("mm") if wx.get("rain") else W_("Yog'in kutilmaydi")
+        t = plain(wx["text"]) + (".  " + rain if rain else "")
+        mid(2.1, 540, 327, t, fit(t, 1000, 40))
+    else:
+        mid(0.5, 540, 64, t, fit(t, 1000, 50), gold)
+    y0, sign = 1920 - low / Q, {"usd": "$", "eur": "€", "rub": "₽", "cny": "¥"}
+    for n, r in enumerate(rates):
+        x, y, at = (44, 372)[n % 2], y0 + 34 + n // 2 * 120 + (32 if len(rates) < 3 else 0), 1.4 + n * 0.4
+        coin = Image.new("RGBA", (400, 400))
+        e = ImageDraw.Draw(coin)
+        e.ellipse((8, 8, 392, 392), fill="#d99a1e")
+        e.ellipse((32, 32, 368, 368), fill="#ffd257")
+        e.ellipse((60, 60, 340, 340), outline="#d99a1e", width=12)
+        e.text((200, 200), sign.get(r.get("code"), "$"), font=font(200), fill="#a86a08", anchor="mm")
+        icons.alpha_composite(coin.resize((round(92 * Q),) * 2, Image.LANCZOS), (round(x * Q), round(y * Q)))
+        up = r.get("diff")
+        left(at, x + 106, y + (46 if up is None else 20), r["rate"], F(44))
+        if up is not None:
+            left(at + 0.35, x + 106, y + 74, f"{'+' if up > 0 else '−' if up < 0 else ''}{abs(up):.2f}".replace(".", ","), F(30), (255, 194, 180, 255) if up > 0 else (182, 245, 196, 255) if up < 0 else dim)
+    room = 360 if rates else 560
+    ly = round((y0 + (112 if rates else 80) + (40 if len(rates) > 2 else 0)) * Q)
+    lx = round((1044 - room if rates else 540 - room / 2) * Q)
+    if mark:
+        try:
+            m = Image.open(mark).convert("RGBA")
+            k = min(room * Q / m.width, 110 * Q / m.height)
+            m = m.resize((max(1, round(m.width * k)), max(1, round(m.height * k))), Image.LANCZOS)
+            icons.alpha_composite(m, (round(1044 * Q) - m.width if rates else (W - m.width) // 2, ly - m.height // 2))
+        except (OSError, ValueError):
+            mark = None
+    if not mark:
+        t = plain(j["brand"])
+        ImageDraw.Draw(icons).text((lx + room * Q / 2, ly), t, font=fit(t, room, 44), fill="white", anchor="mm")
+    t = "   ·   ".join(x for x in (W_("Ob-havo") + ": MET Norway, CC BY 4.0" if wx else "", W_("Kurs") + ": cbu.uz" if rates else "", f"{W_('Namoz')}: {plain(pray['src'])}" if pray else "") if x)
+    if t:
+        mid(1.6, 540, 1920 - 58, t, fit(t, 1000, 22, False), dim, 34)
+    t, bx, by = plain(j["title"]), round(42 * Q), top + round(78 * Q)
+    f = fit(t, 620, 62)
+    bw, bh = round(f.getlength(t) + 80), round(150 * Q)
+    e = ImageDraw.Draw(frame)
+    for x, y, sx, sy in ((bx, by, 1, 1), (bx + bw, by, -1, 1), (bx, by + bh, 1, -1), (bx + bw, by + bh, -1, -1)):
+        e.line((x, y, x + 36 * sx, y), fill="white", width=3)
+        e.line((x, y, x, y + 23 * sy), fill="white", width=3)
+    mid(1.0, (bx + bw / 2) / Q, (by + bh / 2) / Q, t, f)
+    end = min(dur, max(x[0] + len(x[1]) / x[6] for x in text) + 0.2)
+    fps, out = 15, f"{d}/daily.mp4"
+
+    def fade(im, k):
+        if k >= 1:
+            return im
+        im = im.copy()
+        im.putalpha(im.getchannel("A").point(lambda v: round(v * max(0, k))))
+        return im
+
+    cmd = [FF, "-hide_banner", "-loglevel", "error", "-y", "-i", clip, "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{W}x{H}", "-r", str(fps), "-i", "-", "-filter_complex",
+           f"[0:v:0]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1,fps=30[v];[v][1:v]overlay=eof_action=repeat,format=yuv420p[o]", "-map", "[o]", *(["-map", "0:a:0?", "-c:a", "aac", "-b:a", "128k"] if sound else []),
+           "-t", f"{min(dur, 60):.2f}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-maxrate", "4M", "-bufsize", "8M", "-threads", "2", "-movflags", "+faststart", out]
+    with tempfile.TemporaryFile("w+", errors="replace") as err:
+        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=err, preexec_fn=lambda: os.nice(10))
+        stop = threading.Timer(1500, p.kill)
+        stop.start()
+        black = Image.new("L", (W, H), 0)
+        try:
+            total = max(1, round(end * fps))
+            for n in range(total + 1):
+                t = 99 if n == total else n / fps  # oxirgi kadrda hammasi to'liq
+                im, ink = fade(base, t / 0.5).copy(), Image.new("RGBA", (W, H), (255, 255, 255, 0))
+                ink.alpha_composite(fade(icons, (t - 0.4) / 0.5))
+                ink.alpha_composite(fade(frame, (t - 0.8) / 0.4))
+                pen = ImageDraw.Draw(ink)
+                for at, s, x, y, f, c, cps in text:
+                    if t >= at:
+                        pen.text((x, y), s[:int((t - at) * cps) + 1], font=f, fill=c, anchor="lm")
+                shade = ink.getchannel("A").resize((W // 2, H // 2)).filter(ImageFilter.GaussianBlur(1.6)).resize((W, H)).point(lambda v: min(215, round(v * 1.5)))
+                im.alpha_composite(Image.merge("RGBA", (black, black, black, shade)))
+                im.alpha_composite(ink)
+                p.stdin.write(im.tobytes())
+                tick(round(60 * n / total))
+            p.stdin.close()
+        except BrokenPipeError:
+            pass
+        code = p.wait()
+        stop.cancel()
+        err.seek(0)
+        if code:
+            print("ffmpeg:", err.read()[-600:], flush=True)
+            raise Fail("Kunlik video chiqmadi.")
+    thumb = f"{d}/t.jpg"
+    ff("-ss", max(0, min(end, dur - 0.5)), "-i", out, "-frames:v", 1, "-vf", "scale=-2:320", "-q:v", 5, thumb)
+    return out, thumb, min(dur, 60), still
 
 
 # ---------- Namoz vaqti ----------
@@ -590,6 +786,20 @@ def strip(t):
     return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", re.sub(r"(?s)<(script|style).*?</\1>", " ", t))))
 
 
+def hijri(t, day):
+    """Matndan hijriy sanani oladi. Hisoblangan sanadan 2 kundan ko'p farq qilsa, olinmaydi."""
+    n = day.toordinal() - 227015  # 1-muharram 1-yil (fuqarolik hisobi)
+    y = (30 * n + 10646) // 10631
+    left = n - ((y - 1) * 354 + (3 + 11 * y) // 30)
+    mo = min(11, int((left + 0.5) / 29.5))
+    dd = left - (mo * 59 + 1) // 2 + 1
+    for m in re.finditer(r"(?<!\d)(\d{1,2})[\s\-–—.,]{1,8}([^\W\d_][\w'‘’ʻʼ`]*(?: (?:ul|ус|ул|us)[\w-]*)?)[\s\-–—.,]{1,8}(14\d\d)(?!\d)", t):
+        off = abs(int(m[1]) - dd)
+        if int(m[3]) == y and 1 <= int(m[1]) <= 30 and (off <= 2 or off >= 27):
+            return [int(m[1]), m[2].lower(), y]
+    return None
+
+
 def find_post(text, ch, day):
     """Kanal sahifasidan shu kunning namoz vaqti postini topadi."""
     parts, best = re.split(rf'data-post="{re.escape(ch)}/(\d+)"', text, flags=re.I), None
@@ -599,7 +809,7 @@ def find_post(text, ch, day):
             continue
         for m in re.finditer(r"(?<!\d)(\d{1,2})[\s\-–—.,]{1,8}([a-zа-яўқғҳ]+)[\s\-–—.,]{1,8}(20\d\d)", t):
             if int(m[1]) == day.day and int(m[3]) == day.year and m[2].startswith(MONTH[day.month - 1]):
-                best = int(n)
+                best = int(n), hijri(t, day)
     return best
 
 
@@ -687,29 +897,35 @@ def from_muslim(lat, lon, day):
     if any(abs(a - b) > 15 for a, b in zip(base, there)):
         raise Fail("muslim.uz vaqtlari shubhali")
     here = sun_times(lat, lon, day)  # shahar va kun farqi quyosh bo'yicha
-    return [clock(a + b - c) for a, b, c in zip(base, here, there)]
+    return [clock(a + b - c) for a, b, c in zip(base, here, there)], hijri(t, day) if when == day else None
 
 
 def find_namoz(q):
     day, lat, lon, why = datetime.date.fromisoformat(q["date"]), float(q["lat"]), float(q["lon"]), ""
     ch = q.get("ch") if re.fullmatch(r"[A-Za-z]\w{3,31}", q.get("ch") or "") else None
+    entry = hij = bad = None
+    try:
+        entry, hij = from_muslim(lat, lon, day)
+    except Exception as e:
+        print("muslim.uz:", type(e).__name__, hide(e), flush=True)
+        bad = hide(e) if isinstance(e, Fail) else "muslim.uz ochilmadi"
     if ch:
         try:
             n = find_post(page(f"https://t.me/s/{ch}?q=%23namoz_vaqtlari"), ch, day) or find_post(page(f"https://t.me/s/{ch}"), ch, day)
             if not n:
                 raise Fail("shu kunning posti hali yo'q")
+            n, h = n
+            hij = h or hij
             with tempfile.TemporaryDirectory() as d:
                 get_picture(ch, n, q["chat"], f"{d}/p")
                 t = read_picture(f"{d}/p", sun_times(lat, lon, day), day)
-            return {"state": "done", "by": "masjid", "times": t, "link": f"https://t.me/{ch}/{n}"}
+            return {"state": "done", "by": "masjid", "times": t, "link": f"https://t.me/{ch}/{n}", "entry": entry, "hijri": hij}
         except Exception as e:
             why = hide(e) if isinstance(e, Fail) else type(e).__name__
             print("masjid:", type(e).__name__, hide(e), flush=True)
-    try:
-        return {"state": "done", "by": "muslim", "times": from_muslim(lat, lon, day), "link": "https://muslim.uz", "why": why}
-    except Exception as e:
-        print("muslim.uz:", type(e).__name__, hide(e), flush=True)
-        return {"state": "fail", "err": (why + "; " if why else "") + (hide(e) if isinstance(e, Fail) else "muslim.uz ochilmadi")}
+    if entry:
+        return {"state": "done", "by": "muslim", "times": entry, "link": "https://muslim.uz", "why": why, "entry": entry, "hijri": hij}
+    return {"state": "fail", "err": (why + "; " if why else "") + bad}
 
 
 def namoz(q):
@@ -779,6 +995,13 @@ def render(src, mark, m, d, tick=lambda n: None):
     return out, thumb if os.path.exists(thumb) else None, w, h, dur
 
 
+def drop(chat, r):
+    try:
+        tg("deleteMessage", chat_id=chat, message_id=r["message_id"])
+    except Exception:
+        pass
+
+
 def work(j, tick=lambda n: None):
     t0, kind, chat = time.time(), j.get("kind", "video"), j["chat"]
     with tempfile.TemporaryDirectory() as d:
@@ -790,9 +1013,22 @@ def work(j, tick=lambda n: None):
             if kind == "card":
                 draw_card(j["art"], logo, f"{d}/card.jpg")
             else:
+                if j.get("clip"):
+                    try:
+                        fetch(j["clip"], src)
+                        out, thumb, dur, _ = daily_video(j["art"], src, logo, j.get("sound"), d, tick)
+                        r = send_video(chat, out, thumb, 720, 1280, dur)
+                        print(f"tayyor: kunlik video, {os.path.getsize(out) / MB:.1f} MB, {time.time() - t0:.0f}s", flush=True)
+                        drop(chat, r)
+                        return "v:" + (r.get("video") or r["document"])["file_id"]
+                    except Exception as e:  # video chiqmasa, o'sha videoning bitta kadri ustiga rasm chiziladi
+                        print("kunlik video:", type(e).__name__, hide(e), flush=True)
+                        if os.path.exists(f"{d}/still.png"):
+                            os.replace(f"{d}/still.png", f"{d}/bg")
+                            j["bg"] = None
                 if j.get("bg"):
                     fetch(j["bg"], f"{d}/bg")
-                draw_daily(j["art"], f"{d}/bg" if j.get("bg") else None, logo, f"{d}/card.jpg")
+                draw_daily(j["art"], f"{d}/bg" if os.path.exists(f"{d}/bg") else None, logo, f"{d}/card.jpg")
             r = send_file(chat, "sendPhoto", "photo", f"{d}/card.jpg", "card.jpg", "image/jpeg")
             print(f"tayyor: {kind}, {time.time() - t0:.0f}s", flush=True)
             try:
@@ -804,6 +1040,13 @@ def work(j, tick=lambda n: None):
         t1 = time.time()
         if j.get("mark"):
             fetch(j["mark"]["file"], mark)
+        if kind == "clip":
+            out, thumb, dur, meta = cut_piece(src, j, d, tick)
+            r = send_video(chat, out, thumb, 720, 1280, dur)
+            print(f"tayyor: bo'lak {meta}, {time.time() - t0:.0f}s", flush=True)
+            drop(chat, r)
+            j["meta"] = meta
+            return (r.get("video") or r["document"])["file_id"]
         if kind == "audio":
             out, thumb, info, name, mime = render_song(src, mark, j, d)
             t2 = time.time()
@@ -840,7 +1083,8 @@ def loop():
         j = QUEUE.get()
         s = JOBS[j["id"]] = {"state": "work", "at": time.time(), "pct": 0}
         try:
-            s = {"state": "done", "file": work(j, lambda n, s=s: s.update(pct=n))}
+            f = work(j, lambda n, s=s: s.update(pct=n))
+            s = {"state": "done", "file": f, **({"meta": j["meta"]} if j.get("meta") else {})}
         except Fail as e:
             s = {"state": "fail", "err": hide(e)[:200]}
         except Exception as e:
