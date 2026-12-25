@@ -1,4 +1,4 @@
-# POST BOT: video server. Videoga watermark qo'yadi va tayyorini botga qaytaradi.
+# POST BOT 11: video server. Video va dumaloq videoga watermark, qo'shiqqa nom va muqova qo'yadi va tayyorini botga qaytaradi.
 # Render'da: BOT_TOKEN (shart). 20 MB dan katta video uchun: API_ID va API_HASH.
 # Token va kalitlar bu faylga YOZILMAYDI, faqat server sozlamalarida turadi.
 import asyncio, hashlib, hmac, http.client, json, os, queue, re, shutil, struct, subprocess, tempfile, threading, time, urllib.parse, urllib.request
@@ -10,6 +10,7 @@ BIG = API_ID.isdigit() and bool(API_HASH)
 API = os.environ.get("TG_API", "https://api.telegram.org")
 PRESET = os.environ.get("PRESET", "ultrafast")
 MB = 1024 * 1024
+VERSION = 11
 MAX_MB = 200 if BIG else 20  # qabul qilinadigan video
 KEY = hashlib.sha256(("post-video:" + TOKEN).encode()).hexdigest()
 JOBS, LOCK, QUEUE = {}, threading.Lock(), queue.Queue()
@@ -82,22 +83,21 @@ def get_video(file_id, size, path):
     asyncio.run(fetch_big(file_id, path))
 
 
-def send_video(chat, path, thumb, w, h, dur):
+def send_file(chat, method, field, path, name, mime, thumb=None, **extra):
     """Faylni xotiraga to'liq olmasdan yuboradi."""
-    if os.path.getsize(path) > 49 * MB:
-        return asyncio.run(send_big(chat, path, thumb, w, h, dur))
     b = "----pb" + os.urandom(12).hex()
     head = b""
-    for k, v in {"chat_id": chat, "width": w, "height": h, "duration": round(dur), "supports_streaming": "true", "disable_notification": "true"}.items():
+    for k, v in {"chat_id": chat, "disable_notification": "true", **extra}.items():
         head += f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
     if thumb:
         head += f'--{b}\r\nContent-Disposition: form-data; name="thumbnail"; filename="t.jpg"\r\nContent-Type: image/jpeg\r\n\r\n'.encode() + open(thumb, "rb").read() + b"\r\n"
-    head += f'--{b}\r\nContent-Disposition: form-data; name="video"; filename="video.mp4"\r\nContent-Type: video/mp4\r\n\r\n'.encode()
+    safe = re.sub(r'[\r\n"\\\\/]+', " ", name).strip()
+    head += f'--{b}\r\nContent-Disposition: form-data; name="{field}"; filename="{safe}"\r\nContent-Type: {mime}\r\n\r\n'.encode()
     tail = f"\r\n--{b}--\r\n".encode()
     u = urllib.parse.urlparse(API)
     c = (http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection)(u.netloc, timeout=600)
     try:
-        c.putrequest("POST", f"/bot{TOKEN}/sendVideo")
+        c.putrequest("POST", f"/bot{TOKEN}/{method}")
         c.putheader("Content-Type", "multipart/form-data; boundary=" + b)
         c.putheader("Content-Length", str(len(head) + os.path.getsize(path) + len(tail)))
         c.endheaders()
@@ -110,8 +110,14 @@ def send_video(chat, path, thumb, w, h, dur):
     finally:
         c.close()
     if not r.get("ok"):
-        raise Fail(r.get("description", "Telegram videoni qabul qilmadi"))
+        raise Fail(r.get("description", "Telegram faylni qabul qilmadi"))
     return r["result"]
+
+
+def send_video(chat, path, thumb, w, h, dur):
+    if os.path.getsize(path) > 49 * MB:
+        return asyncio.run(send_big(chat, path, thumb, w, h, dur))
+    return send_file(chat, "sendVideo", "video", path, "video.mp4", "video/mp4", thumb, width=w, height=h, duration=round(dur), supports_streaming="true")
 
 
 # ---------- Video ----------
@@ -172,6 +178,118 @@ def path(w, h, lw, lh, x, y, dur, move):
     return x, y
 
 
+def seconds(log):
+    t = re.search(r"Duration: (\d+):(\d+):([\d.]+)", log)
+    return max(0.5, int(t[1]) * 3600 + int(t[2]) * 60 + float(t[3])) if t else 60
+
+
+def circle(side, m, dur):
+    """Dumaloq video: belgi doira ichidan chiqib ketmaydi."""
+    r, lw0 = side / 2 * 0.95, place(side, side, m)[0]
+    lw = round(min(lw0 * 1.15, side * 0.62))
+    lh = max(1, round(lw * m["h"] / m["w"]))
+    if lh > side * 0.5:  # kvadrat logotip
+        lw, lh = round(lw * side * 0.5 / lh), round(side * 0.5)
+    def half(y):  # shu balandlikda doiraning yarim eni
+        far = max(abs(y - side / 2), abs(y + lh - side / 2))
+        return max(0, (r * r - far * far)) ** 0.5
+    reach = (r * r - (lw / 2) ** 2) ** 0.5  # markazdan yuqori-pastga eng uzoq chegara
+    top, bottom = side / 2 - reach, side / 2 + reach - lh
+    x, y = (side - lw) / 2, {"t": top, "c": (side - lh) / 2, "b": bottom}[m["pos"][0]]
+    p, move = f"min(t/{dur:.3f},1)", m.get("move")
+    if move == "lr":
+        y = (side - lh) / 2 if half(y) - lw / 2 < side * 0.12 else y  # chetda yurishga joy kam bo'lsa, o'rtadan yuradi
+        run = max(0, half(y) * 2 - lw)
+        x = f"{(side - lw - run) / 2:.1f}+{run:.1f}*{p}"
+    elif move == "tb":
+        y = f"{top:.1f}+{bottom - top:.1f}*{p}"
+    elif move == "snake":  # har balandlikda doira kengligiga moslashadi
+        turns = min(9, max(3, round(dur / 6)))
+        at = f"({top:.1f}+{bottom - top:.1f}*{p})"
+        far = f"max(abs({at}-{side / 2}),abs({at}+{lh}-{side / 2}))"
+        x = f"{(side - lw) / 2:.1f}-cos(PI*{turns}*{p})*max(0,sqrt(max(0,{r * r:.1f}-{far}*{far}))-{lw / 2})"
+        y = at
+    return lw, lh, x if isinstance(x, str) else round(x), y if isinstance(y, str) else round(y)
+
+
+def render_note(src, mark, m, d, tick):
+    first, out = f"{d}/f.png", f"{d}/note.mp4"
+    dur = seconds(ff("-i", src, "-map", "0:v:0", "-frames:v", 1, first))
+    side = min(640, min(png_size(first)) // 2 * 2)
+    lw, lh, x, y = circle(side, m, min(dur, 60))
+    graph = (f"[0:v:0]crop='min(iw,ih)':'min(iw,ih)',scale={side}:{side},setsar=1[v];[1:v]scale={lw}:{lh},format=rgba,colorchannelmixer=aa={m['opacity'] / 100}[m];"
+             f"[v][m]overlay='{x}':'{y}',format=yuv420p[o]")
+    ff("-i", src, "-i", mark, "-filter_complex", graph, "-map", "[o]", "-map", "0:a:0?", "-t", 60, "-c:v", "libx264", "-preset", "veryfast", "-crf", 24,
+       "-maxrate", 1_500_000, "-bufsize", 3_000_000, "-threads", 2, "-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart", out, tick=tick, dur=dur)
+    return out, side, min(dur, 60)
+
+
+# ---------- Qo'shiq ----------
+
+FOREIGN = re.compile(r"(?:https?://)?(?:www\.)?(?:t\.me|telegram\.me|instagram\.com|vk\.com|youtu\.be)/\S+|https?://\S+|(?<![\w.])@\w{4,32}|\b(?:www\.)?[a-z0-9-]+\.(?:com|net|org|uz|ru|me|fm|biz|info|su|cc|pro|live)\b(?:/\S*)?", re.I)
+
+
+def tidy(t):
+    """Begona kanal nomi va saytini olib tashlaydi."""
+    t = FOREIGN.sub(" ", str(t or "").replace("_", " ") if "@" not in str(t or "") and "/" not in str(t or "") else FOREIGN.sub(" ", str(t)).replace("_", " "))
+    t = re.sub(r"[(\[{]\s*[)\]}]", " ", t)
+    return re.sub(r"\s+", " ", t).strip(" -–—|•·.,:;~/")
+
+
+def tag(log, name):
+    m = re.search(rf"^\s+{name}\s*: (.+)$", log, re.M | re.I)
+    return m[1].strip() if m else ""
+
+
+def render_song(src, mark, j, d):
+    s, m = j["song"], j.get("mark")
+    log = ff("-i", src, "-t", 0, "-f", "null", "-")
+    kind = re.search(r"Audio: (\w+)", log)
+    if not kind:
+        raise Fail("Faylda ovoz topilmadi.")
+    dur = seconds(log)
+    ext, codec = {"mp3": ("mp3", ["-c:a", "copy"]), "aac": ("m4a", ["-c:a", "copy"])}.get(kind[1], ("mp3", ["-c:a", "libmp3lame", "-b:a", "192k"]))
+    artist = tidy(s.get("artist")) or tidy(tag(log, "artist"))
+    title = tidy(s.get("title")) or tidy(tag(log, "title"))
+    if not title:
+        title = tidy(re.sub(r"\.\w{2,4}$", "", s.get("file") or "")) or "Qo'shiq"
+    if artist and title.lower().startswith(artist.lower() + " - "):
+        title = title[len(artist) + 3:].strip() or title
+    if not artist and " - " in title:
+        artist, title = (x.strip() for x in title.split(" - ", 1))
+    brand = s["brand"]
+    # Muqova: asl rasm bo'lsa burchagiga belgi, bo'lmasa to'q fonda belgining o'zi
+    cover, thumb, old = f"{d}/c.jpg", f"{d}/t.jpg", f"{d}/o.png"
+    try:
+        ff("-i", src, "-map", "0:v:0", "-frames:v", 1, old)
+        base = ["-i", old]
+        fill = "scale=640:640:force_original_aspect_ratio=increase,crop=640:640,setsar=1"
+    except Fail:
+        base, fill, old = ["-f", "lavfi", "-i", "gradients=s=640x640:c0=0x12324a:c1=0x1f6fa8:nb_colors=2:x0=0:y0=0:x1=639:y1=639:speed=0.00001:d=1:r=1"], "setsar=1", None
+    if m:
+        if old:
+            lw, lh, x, y = place(640, 640, {**m, "size": max(20, m["size"]), "pos": "br"})
+        else:
+            k = min(600 / m["w"], 400 / m["h"])
+            lw, lh = round(m["w"] * k), round(m["h"] * k)
+            x, y = (640 - lw) // 2, (640 - lh) // 2
+        ff(*base, "-i", mark, "-filter_complex", f"[0:v]{fill}[v];[1:v]scale={lw}:{lh},format=rgba[m];[v][m]overlay={x}:{y},format=yuvj420p[o]", "-map", "[o]", "-frames:v", 1, "-q:v", 3, cover)
+    elif old:
+        ff(*base, "-vf", fill + ",format=yuvj420p", "-frames:v", 1, "-q:v", 3, cover)
+    else:
+        cover = None
+    out = f"{d}/song.{ext}"
+    pic = ["-i", cover] if cover else []
+    tags = {"title": f"{title} | {brand}", "artist": artist, "album": s["album"], "comment": brand}
+    ff("-i", src, *pic, "-map", "0:a:0", *(["-map", "1:v:0", "-c:v", "copy", "-disposition:v:0", "attached_pic"] if cover else []), *codec, "-map_metadata", -1,
+       *sum((["-metadata", f"{k}={v}"] for k, v in tags.items() if v), []), *(["-id3v2_version", 3, "-write_id3v1", 1] if ext == "mp3" else ["-movflags", "+faststart"]), out)
+    if cover:
+        ff("-i", cover, "-vf", "scale=320:320", "-q:v", 4, thumb)
+    if os.path.getsize(out) > 49 * MB:
+        raise Fail("Qo'shiq 50 MB dan katta.")
+    return out, thumb if cover else None, {"title": tags["title"], **({"performer": artist} if artist else {}), "duration": round(dur)}, f"{artist + ' - ' if artist else ''}{title} ({brand}).{ext}", "audio/mpeg" if ext == "mp3" else "audio/mp4"
+
+
 def quality(q, dur):
     """Siqish darajasi: (uzun tomoni, crf, eng yuqori bitreyt). Avto: 3 daqiqadan uzun video kuchliroq siqiladi."""
     light = q == "light" or (q != "high" and dur > 180)
@@ -183,8 +301,7 @@ def render(src, mark, m, d, tick=lambda n: None):
     first, out, thumb = f"{d}/f.png", f"{d}/out.mp4", f"{d}/t.jpg"
     log = ff("-i", src, "-map", "0:v:0", "-frames:v", 1, first)  # burilgan videoda ham to'g'ri o'lcham chiqadi
     w, h = png_size(first)
-    t = re.search(r"Duration: (\d+):(\d+):([\d.]+)", log)
-    dur = max(0.5, int(t[1]) * 3600 + int(t[2]) * 60 + float(t[3])) if t else 60
+    dur = seconds(log)
     side, crf, top = quality(m.get("q"), dur)
     k = min(1, side / max(w, h))
     w, h = max(2, round(w * k / 2) * 2), max(2, round(h * k / 2) * 2)
@@ -210,20 +327,34 @@ def render(src, mark, m, d, tick=lambda n: None):
 
 
 def work(j, tick=lambda n: None):
-    t0 = time.time()
+    t0, kind, chat = time.time(), j.get("kind", "video"), j["chat"]
     with tempfile.TemporaryDirectory() as d:
-        get_video(j["file"], j.get("bytes", 0), f"{d}/in")
+        src, mark = f"{d}/in", f"{d}/m"
+        get_video(j["file"], j.get("bytes", 0), src)
         t1 = time.time()
-        fetch(j["mark"]["file"], f"{d}/m")
-        out, thumb, w, h, dur = render(f"{d}/in", f"{d}/m", j["mark"], d, tick)
-        t2 = time.time()
-        r = send_video(j["chat"], out, thumb, w, h, dur)
-        print(f"tayyor: {dur:.0f}s video, {os.path.getsize(d + '/in') / MB:.1f} -> {os.path.getsize(out) / MB:.1f} MB, yuklash {t1 - t0:.0f}s, ishlash {t2 - t1:.0f}s, yuborish {time.time() - t2:.0f}s", flush=True)
+        if j.get("mark"):
+            fetch(j["mark"]["file"], mark)
+        if kind == "audio":
+            out, thumb, info, name, mime = render_song(src, mark, j, d)
+            t2 = time.time()
+            r = send_file(chat, "sendAudio", "audio", out, name, mime, thumb, **info)
+        elif kind == "video_note":
+            out, side, dur = render_note(src, mark, j["mark"], d, tick)
+            t2 = time.time()
+            r = send_file(chat, "sendVideoNote", "video_note", out, "note.mp4", "video/mp4", length=side, duration=round(dur))
+        else:
+            out, thumb, w, h, dur = render(src, mark, j["mark"], d, tick)
+            t2 = time.time()
+            r = send_video(chat, out, thumb, w, h, dur)
+        print(f"tayyor: {kind}, {os.path.getsize(src) / MB:.1f} -> {os.path.getsize(out) / MB:.1f} MB, yuklash {t1 - t0:.0f}s, ishlash {t2 - t1:.0f}s, yuborish {time.time() - t2:.0f}s", flush=True)
     try:
-        tg("deleteMessage", chat_id=j["chat"], message_id=r["message_id"])  # faylning raqami qoladi, chat toza turadi
+        tg("deleteMessage", chat_id=chat, message_id=r["message_id"])  # faylning raqami qoladi, chat toza turadi
     except Exception:
         pass
-    return (r.get("video") or r.get("animation") or r["document"])["file_id"]
+    got = r.get(kind)
+    if kind == "video_note" and not got:
+        raise Fail("Telegram dumaloq videoni qabul qilmadi.")
+    return (got or r.get("animation") or r["document"])["file_id"]
 
 
 def tell(j, s):
@@ -268,7 +399,7 @@ class Web(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/ping":
-            return self.reply(200, {"ok": True, "big": BIG, "max": MAX_MB}) if self.mine() else self.reply(403, {"ok": False})
+            return self.reply(200, {"ok": True, "big": BIG, "max": MAX_MB, "v": VERSION}) if self.mine() else self.reply(403, {"ok": False})
         rows = ["✅ Video server ishlayapti", "✅ BOT_TOKEN bor" if TOKEN else "❌ BOT_TOKEN yo'q: Environment bo'limiga qo'shing",
                 "✅ 200 MB gacha video" if BIG else "➖ 20 MB gacha video (200 MB uchun API_ID va API_HASH kerak)"]
         self.reply(200, '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Video server</title>'
