@@ -1,7 +1,8 @@
-# POST BOT 11: video server. Video va dumaloq videoga watermark, qo'shiqqa nom va muqova qo'yadi va tayyorini botga qaytaradi.
+# POST BOT 13: video server. Video va dumaloq videoga watermark, qo'shiqqa nom va muqova qo'yadi,
+# matndan karta va kunlik ma'lumot rasmini chizadi, masjid rasmidan namoz vaqtini o'qiydi va tayyorini botga qaytaradi.
 # Render'da: BOT_TOKEN (shart). 20 MB dan katta video uchun: API_ID va API_HASH.
 # Token va kalitlar bu faylga YOZILMAYDI, faqat server sozlamalarida turadi.
-import asyncio, hashlib, hmac, http.client, json, os, queue, re, shutil, struct, subprocess, tempfile, threading, time, urllib.parse, urllib.request
+import asyncio, datetime, glob, hashlib, hmac, html, http.client, json, math, os, queue, re, shutil, struct, subprocess, tempfile, threading, time, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TOKEN = os.environ.get("BOT_TOKEN", "").strip()
@@ -10,7 +11,7 @@ BIG = API_ID.isdigit() and bool(API_HASH)
 API = os.environ.get("TG_API", "https://api.telegram.org")
 PRESET = os.environ.get("PRESET", "ultrafast")
 MB = 1024 * 1024
-VERSION = 11
+VERSION = 13
 MAX_MB = 200 if BIG else 20  # qabul qilinadigan video
 KEY = hashlib.sha256(("post-video:" + TOKEN).encode()).hexdigest()
 JOBS, LOCK, QUEUE = {}, threading.Lock(), queue.Queue()
@@ -290,6 +291,427 @@ def render_song(src, mark, j, d):
     return out, thumb if cover else None, {"title": tags["title"], **({"performer": artist} if artist else {}), "duration": round(dur)}, f"{artist + ' - ' if artist else ''}{title} ({brand}).{ext}", "audio/mpeg" if ext == "mp3" else "audio/mp4"
 
 
+# ---------- Kartalar (rasm) ----------
+
+W, H = 1280, 960
+THEMES = {"blue": ("#0b2a4a", "#1f7fc4", "#7fd0ff"), "dark": ("#0c0d12", "#33384a", "#ffc857"),
+          "green": ("#06301f", "#1c8f5a", "#b6f58a"), "sunset": ("#3a1050", "#e2603f", "#ffd27a")}
+
+
+def font(size, bold=True):
+    from PIL import ImageFont
+    names = ("Inter-Bold.otf", "Inter-Bold.ttf", "DejaVuSans-Bold.ttf") if bold else ("Inter-Medium.otf", "Inter-Medium.ttf", "DejaVuSans.ttf")
+    for n in names:
+        for p in glob.glob(f"/usr/share/fonts/**/{n}", recursive=True):
+            return ImageFont.truetype(p, size)
+    raise Fail("Serverda shrift yo'q: GitHub'ga yangi Dockerfile ni ham yuklang.")
+
+
+def plain(t):
+    """Shriftda yo'q belgilar (emoji) olib tashlanadi."""
+    t = "".join(c if ord(c) < 0x2190 and c.isprintable() and not 0x200B <= ord(c) <= 0x200F else " " for c in str(t or "").replace("\n", " "))
+    return re.sub(r"\s+", " ", re.sub("[ʻ‘’ʼ`´]", "'", t)).strip()
+
+
+def canvas(theme):
+    from PIL import Image, ImageColor, ImageDraw
+    a, b, accent = THEMES.get(theme) or THEMES["blue"]
+    ramp = Image.linear_gradient("L").rotate(35, expand=True)
+    k = ramp.width // 4
+    ramp = ramp.crop((k, k, ramp.width - k, ramp.height - k)).resize((W, H))
+    im = Image.composite(Image.new("RGB", (W, H), ImageColor.getrgb(b)), Image.new("RGB", (W, H), ImageColor.getrgb(a)), ramp)
+    glow = Image.new("L", (W // 2, H // 2), 0)
+    d = ImageDraw.Draw(glow)
+    d.ellipse((430, -170, 830, 230), fill=26)
+    d.ellipse((500, -100, 760, 160), fill=40)
+    d.ellipse((-140, 330, 180, 650), fill=18)
+    im.paste(Image.new("RGB", (W, H), "white"), (0, 0), glow.resize((W, H)))
+    return im, accent
+
+
+def wrap(text, f, width):
+    lines, cur = [], ""
+    for word in text.split():
+        while f.getlength(word) > width:  # juda uzun so'z bo'linadi
+            n = max(1, int(len(word) * width / f.getlength(word)) - 1)
+            if cur:
+                lines.append(cur)
+                cur = ""
+            lines.append(word[:n])
+            word = word[n:]
+        if f.getlength((cur + " " + word).strip()) <= width:
+            cur = (cur + " " + word).strip()
+        else:
+            lines.append(cur)
+            cur = word
+    return lines + [cur] if cur else lines
+
+
+def footer(im, d, j, mark, note=""):
+    """Pastki qator: kanal belgisi va manba."""
+    from PIL import Image
+    y = H - 96
+    d.line((80, y - 40, W - 80, y - 40), fill=(255, 255, 255, 60), width=2)
+    if mark:
+        try:
+            m = Image.open(mark).convert("RGBA")
+            tall = m.width / m.height < 2
+            h = 84 if tall else 56
+            m = m.resize((max(1, min(700, round(m.width * h / m.height))), h))
+            im.paste(m, (80, y + 20 - h // 2), m)
+        except OSError:
+            mark = None
+    if not mark:
+        d.text((80, y + 20), plain(j["brand"]), font=font(38), fill="white", anchor="lm")
+    if note:
+        d.text((W - 80, y + 20), note, font=font(20, False), fill=(255, 255, 255, 150), anchor="rm")
+
+
+def draw_card(j, mark, out):
+    from PIL import ImageDraw
+    im, accent = canvas(j.get("theme"))
+    d = ImageDraw.Draw(im, "RGBA")
+    d.rounded_rectangle((80, 84, 92, 128), 6, fill=accent)
+    d.text((112, 106), plain(j.get("date")), font=font(32, False), fill=(255, 255, 255, 210), anchor="lm")
+    title = plain(j["title"])
+    for size in range(104, 41, -4):
+        f = font(size)
+        lines = wrap(title, f, W - 160)
+        if len(lines) * size * 1.22 <= 560:
+            break
+    step = size * 1.22
+    y = 170 + (H - 136 - 170 - len(lines) * step) / 2
+    for n, x in enumerate(lines[: int(600 / step) + 1]):
+        d.text((80, y + n * step), x, font=f, fill="white")
+    footer(im, d, j, mark)
+    im.save(out, quality=93)
+
+
+def cloud(d, x, y, k, fill):
+    for a, b, r in ((-70, 10, 48), (-15, -25, 66), (55, 5, 54)):
+        d.ellipse((x + (a - r) * k, y + (b - r) * k, x + (a + r) * k, y + (b + r) * k), fill=fill)
+    d.rounded_rectangle((x - 112 * k, y + 5 * k, x + 106 * k, y + 59 * k), 27 * k, fill=fill)
+
+
+def sky(im, icon, x, y, size=330):
+    """Ob-havo belgisi (4 baravar katta chizilib, silliq kichraytiriladi)."""
+    from PIL import Image, ImageDraw
+    k, S = 3, 330 * 3
+    a = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(a)
+    c, sun, white = S / 2, "#ffd34d", (244, 248, 252, 255)
+    def star(sx, sy, r):
+        for i in range(12):
+            t = i * math.pi / 6
+            d.line((sx + math.cos(t) * r * 1.3, sy + math.sin(t) * r * 1.3, sx + math.cos(t) * r * 1.62, sy + math.sin(t) * r * 1.62), fill=sun, width=int(r * 0.15))
+        d.ellipse((sx - r, sy - r, sx + r, sy + r), fill=sun)
+    if icon == "sun":
+        star(c, c, 82 * k)
+    elif icon == "partly":
+        star(c + 45 * k, c - 45 * k, 58 * k)
+        cloud(d, c - 15 * k, c + 35 * k, k, white)
+    elif icon == "fog":
+        for i, (l, r) in enumerate(((-90, 60), (-60, 100), (-100, 80), (-50, 70))):
+            d.rounded_rectangle((c + l * k, c + (i * 38 - 70) * k, c + r * k, c + (i * 38 - 52) * k), 9 * k, fill=white)
+    else:
+        cloud(d, c, c - 30 * k, k, white if icon == "cloud" else (214, 224, 234, 255))
+        for i in range(3):
+            px = c + (i * 60 - 62) * k
+            if icon == "rain":
+                d.line((px + 10 * k, c + 55 * k, px - 8 * k, c + 105 * k), fill="#6cc4ff", width=11 * k)
+            elif icon == "snow":
+                for t in (0, 60, 120):
+                    e = math.radians(t)
+                    d.line((px - math.cos(e) * 20 * k, c + 82 * k - math.sin(e) * 20 * k, px + math.cos(e) * 20 * k, c + 82 * k + math.sin(e) * 20 * k), fill="white", width=5 * k)
+        if icon == "thunder":
+            d.polygon([(c + a1 * k, c + b1 * k) for a1, b1 in ((15, 20), (-35, 82), (-5, 82), (-20, 135), (40, 62), (8, 62))], fill=sun)
+    a = a.resize((size, size), Image.LANCZOS)
+    im.paste(a, (round(x - size / 2), round(y - size / 2)), a)
+
+
+def deg(n):
+    return f"{'+' if n > 0 else '−' if n < 0 else ''}{abs(n)}°"
+
+
+def draw_daily(j, bg, mark, out):
+    """Kunlik ma'lumot: foydalanuvchi rasmi ustiga ob-havo, kurs va namoz vaqti."""
+    from PIL import Image, ImageDraw, ImageFilter, ImageOps
+    w, h = 1080, 1350
+    im = None
+    if bg:
+        try:
+            im = ImageOps.fit(ImageOps.exif_transpose(Image.open(bg)).convert("RGB"), (w, h), Image.LANCZOS)
+        except OSError:
+            im = None
+    if im is None:
+        im = canvas(j.get("theme"))[0].resize((w, h))
+    im = Image.blend(im, Image.new("RGB", (w, h), (6, 12, 30)), 0.3)
+    top = Image.new("L", (1, h))
+    for y in range(h):
+        top.putpixel((0, y), max(0, 130 - y // 3) if y < 400 else max(0, (y - 1150) // 2))
+    im.paste(Image.new("RGB", (w, h), (4, 8, 22)), (0, 0), top.resize((w, h)))
+    soft = im.resize((w // 6, h // 6)).filter(ImageFilter.GaussianBlur(5)).resize((w, h))
+    soft = Image.blend(soft, Image.new("RGB", (w, h), (8, 16, 42)), 0.56)
+    gold, dim = "#ffd27a", (255, 255, 255, 215)
+
+    def glass(x0, y0, x1, y1, r=34):
+        m = Image.new("L", (w, h), 0)
+        ImageDraw.Draw(m).rounded_rectangle((x0, y0, x1, y1), r, fill=255)
+        im.paste(soft, (0, 0), m)
+        ImageDraw.Draw(im, "RGBA").rounded_rectangle((x0, y0, x1, y1), r, outline=(255, 255, 255, 60), width=2)
+
+    wx, rates, pray = j.get("wx"), j.get("rates") or [], j.get("namoz")
+    y0, y1 = 270, 690 if pray else 1000
+    if wx:
+        glass(60, y0, 520 if rates else w - 60, y1)
+    if rates:
+        glass(550 if wx else 60, y0, w - 60, y1)
+    if pray:
+        glass(60, 720 if wx or rates else 420, w - 60, 1190)
+    d = ImageDraw.Draw(im, "RGBA")
+    title = plain(j["title"])
+    size = next((z for z in range(84, 39, -4) if font(z).getlength(title) <= w - 120), 40)
+    d.text((60, 110), title, font=font(size), fill="white", anchor="lm")
+    d.text((60, 194), plain(j["date"]), font=font(42, False), fill=gold, anchor="lm")
+    if wx:
+        x1 = 520 if rates else w - 60
+        mid, span, c = (60 + x1) / 2, x1 - 60, (y0 + y1) / 2
+        sky(im, wx["icon"], 60 + span * 0.27, c - 80, 200)
+        d.text((60 + span * 0.72, c - 105), deg(wx["day"]), font=font(104), fill="white", anchor="mm")
+        d.text((60 + span * 0.72, c - 22), "kechasi " + deg(wx["night"]), font=font(30, False), fill=dim, anchor="mm")
+        t = plain(wx["text"])
+        z = next((z for z in range(40, 23, -2) if font(z).getlength(t) <= span - 50), 24)
+        d.text((mid, c + 78), t, font=font(z), fill="white", anchor="mm")
+        d.text((mid, c + 138), f"Shamol {wx['wind']} m/s" + (f"  Yog'in {str(wx['rain']).replace('.', ',')} mm" if wx.get("rain") else ""), font=font(28, False), fill=dim, anchor="mm")
+    if rates:
+        x0, step = 550 if wx else 60, (y1 - y0) / len(rates)
+        for n, r in enumerate(rates):
+            y = y0 + step * (n + 0.5)
+            if n:
+                d.line((x0 + 36, y0 + step * n, w - 96, y0 + step * n), fill=(255, 255, 255, 45), width=2)
+            d.text((x0 + 36, y), r["name"], font=font(34, False), fill=dim, anchor="lm")
+            up, x = r["diff"], w - 96
+            d.text((x, y - (16 if up else 0)), r["rate"], font=font(52), fill="white", anchor="rm")
+            if up:
+                t, col, f = f"{abs(up):.2f}".replace(".", ","), "#ffb0a0" if up > 0 else "#a8f0b8", font(26)
+                d.text((x, y + 34), t, font=f, fill=col, anchor="rm")
+                a = x - f.getlength(t) - 30
+                d.polygon([(a, y + 42), (a + 20, y + 42), (a + 10, y + 25)] if up > 0 else [(a, y + 26), (a + 20, y + 26), (a + 10, y + 43)], fill=col)
+    if pray:
+        a = 720 if wx or rates else 420
+        t = plain(pray["title"])
+        z = next((z for z in range(42, 23, -2) if font(z).getlength(t) <= w - 200), 24)
+        d.text((w / 2, a + 56), t, font=font(z), fill=gold, anchor="mm")
+        rows = pray["rows"]
+        lines = [rows[:3], rows[3:]] if len(rows) != 5 else [rows[:1] + rows[1:3], rows[3:]]
+        for n, line in enumerate(lines):
+            for i, (name, at) in enumerate(line):
+                x, y = 60 + (w - 120) * (i + 0.5) / len(line), a + 142 + n * (1190 - a - 120) / 2
+                d.text((x, y), name, font=font(34, False), fill=dim, anchor="mm")
+                d.text((x, y + 62), at, font=font(68), fill="white", anchor="mm")
+    y = 1268
+    if mark:
+        try:
+            m = Image.open(mark).convert("RGBA")
+            q = 84 if m.width / m.height < 2 else 54
+            m = m.resize((max(1, min(480, round(m.width * q / m.height))), q))
+            im.paste(m, (60, y - q // 2), m)
+        except OSError:
+            mark = None
+    if not mark:
+        d.text((60, y), plain(j["brand"]), font=font(38), fill="white", anchor="lm")
+    src = [f"Namoz: {pray['src']}" if pray else "", " · ".join(x for x in ("Ob-havo: MET Norway, CC BY 4.0" if wx else "", "Kurs: cbu.uz" if rates else "") if x)]
+    src = [x for x in src if x]
+    for n, t in enumerate(src):
+        d.text((w - 60, y + (n - (len(src) - 1) / 2) * 28), plain(t), font=font(19, False), fill=(255, 255, 255, 180), anchor="rm")
+    im.save(out, quality=93)
+
+
+# ---------- Namoz vaqti ----------
+
+MONTH = [("yanvar", "январ"), ("fevral", "феврал"), ("mart", "март"), ("aprel", "апрел"), ("may", "май"), ("iyun", "июн"), ("iyul", "июл"), ("avgust", "август"), ("sentabr", "сентабр", "сентябр"), ("oktabr", "октабр", "октябр"), ("noyabr", "ноябр"), ("dekabr", "декабр")]
+NAMOZ, TOSHKENT = {}, (41.31, 69.28)
+
+
+def sun_times(lat, lon, day):
+    """Bomdod, quyosh, peshin, asr (hanafiy), shom, xufton: daqiqada, Toshkent vaqti (UTC+5)."""
+    r = math.radians
+    g = 2 * math.pi / 365 * (day.timetuple().tm_yday - 0.5)
+    eq = 229.18 * (0.000075 + 0.001868 * math.cos(g) - 0.032077 * math.sin(g) - 0.014615 * math.cos(2 * g) - 0.040849 * math.sin(2 * g))
+    dec = 0.006918 - 0.399912 * math.cos(g) + 0.070257 * math.sin(g) - 0.006758 * math.cos(2 * g) + 0.000907 * math.sin(2 * g) - 0.002697 * math.cos(3 * g) + 0.00148 * math.sin(3 * g)
+    noon = 720 - 4 * lon - eq + 300
+    ha = lambda alt: 4 * math.degrees(math.acos((math.sin(r(alt)) - math.sin(r(lat)) * math.sin(dec)) / (math.cos(r(lat)) * math.cos(dec))))
+    asr = math.degrees(math.atan(1 / (2 + math.tan(abs(r(lat) - dec)))))
+    return [noon - ha(-15.5), noon - ha(-0.833), noon, noon + ha(asr), noon + ha(-0.833), noon + ha(-15.5)]
+
+
+def clock(m):
+    return "%02d:%02d" % divmod(round(m), 60)
+
+
+def page(url):
+    req = urllib.request.Request(url, headers={"user-agent": "Mozilla/5.0 (compatible; post-bot)"})
+    with urllib.request.urlopen(req, timeout=25) as r:
+        return r.read(3 * MB).decode("utf-8", "replace")
+
+
+def strip(t):
+    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", re.sub(r"(?s)<(script|style).*?</\1>", " ", t))))
+
+
+def find_post(text, ch, day):
+    """Kanal sahifasidan shu kunning namoz vaqti postini topadi."""
+    parts, best = re.split(rf'data-post="{re.escape(ch)}/(\d+)"', text, flags=re.I), None
+    for n, body in zip(parts[1::2], parts[2::2]):
+        t = strip(body).lower()
+        if not re.search(r"namoz|намоз", t):
+            continue
+        for m in re.finditer(r"(?<!\d)(\d{1,2})[\s\-–—.,]{1,8}([a-zа-яўқғҳ]+)[\s\-–—.,]{1,8}(20\d\d)", t):
+            if int(m[1]) == day.day and int(m[3]) == day.year and m[2].startswith(MONTH[day.month - 1]):
+                best = int(n)
+    return best
+
+
+def biggest(x):
+    """Xabar ichidagi eng katta rasm (post turi qanday bo'lsa ham)."""
+    found = []
+    def walk(v):
+        if isinstance(v, dict):
+            if v.get("file_id") and v.get("width") and v.get("height") and not v.get("duration"):
+                found.append((v["width"] * v["height"], v["file_id"]))
+            for y in v.values():
+                walk(y)
+        elif isinstance(v, list):
+            for y in v:
+                walk(y)
+    walk({k: v for k, v in x.items() if k not in ("chat", "from", "sender_chat", "forward_origin", "forward_from_chat")})
+    return max(found)[1] if found else None
+
+
+async def grab(ch, n, path):
+    async with client() as app:
+        m = await app.get_messages(ch, n)
+        if not m or getattr(m, "empty", False) or not await app.download_media(m, file_name=path):
+            raise Fail("rasm yo'q")
+
+
+def get_picture(ch, n, chat, path):
+    try:  # 1-yo'l: postni o'zimizga uzatib, rasmini olamiz va xabarni o'chiramiz
+        r = tg("forwardMessage", chat_id=chat, from_chat_id="@" + ch, message_id=n, disable_notification=True)
+        try:
+            tg("deleteMessage", chat_id=chat, message_id=r["message_id"])
+        except Exception:
+            pass
+        f = biggest(r)
+        if f:
+            return fetch(f, path)
+        print("masjid posti turi:", [k for k in r if k not in ("chat", "from")], flush=True)
+    except Exception as e:
+        print("masjid rasmi, 1-yo'l:", hide(e), flush=True)
+    if not BIG:
+        raise Fail("rasmni olib bo'lmadi")
+    asyncio.run(grab(ch, n, path))  # 2-yo'l: API_ID va API_HASH orqali
+
+
+def valid(times, est, day_no, text):
+    """5 vaqt, sanasi to'g'ri va hisoblangan vaqtga mos bo'lsagina qabul qilinadi."""
+    if len(times) != 5 or not re.search(rf"(?<!\d){day_no}(?!\d)", text):
+        return False
+    lim = [(est[0] - 6, est[1] + 2), (est[2] - 6, est[2] + 100), (est[3] - 12, est[3] + 70), (est[4] - 4, est[4] + 25), (est[5] - 12, est[5] + 80)]
+    return all(a <= t <= b for t, (a, b) in zip(times, lim))
+
+
+def read_picture(path, est, day):
+    from PIL import Image
+    im = Image.open(path).convert("L")
+    im = im.resize((1080, round(im.height * 1080 / im.width)))
+    seen = []
+    for cut, light in ((70, False), (105, False), (200, True), (45, False)):
+        im.point(lambda v: (0 if v > cut else 255) if light else (0 if v < cut else 255)).save(path + ".png")
+        for psm in ("11", "4"):
+            t = subprocess.run(["tesseract", path + ".png", "-", "--psm", psm, "-l", "eng"], capture_output=True, text=True, errors="replace", timeout=240).stdout
+            times = sorted({int(a) * 60 + int(b) for a, b in re.findall(r"(?<!\d)([01]\d|2[0-3])\s?:\s?([0-5]\d)(?!\d)", t)})
+            if valid(times, est, day.day, t):
+                return [clock(x) for x in times]
+            seen.append([clock(x) for x in times])
+    raise Fail(f"vaqtlar shubhali: {seen[:3]}")
+
+
+def from_muslim(lat, lon, day):
+    t = strip(page("https://muslim.uz/uz"))
+    lab = [r"(?:Tong|Bomdod|Тонг|Бомдод)", r"(?:Quyosh|Қуёш)", r"(?:Peshin|Пешин)", r"(?:Asr|Аср)", r"(?:Shom|Шом)", r"(?:Xufton|Хуфтон)"]
+    m = re.search(r"\D{1,12}?".join(rf"{x}\D{{1,12}}?(\d\d:\d\d)" for x in lab), t, re.I)
+    if not m:
+        raise Fail("muslim.uz jadvali topilmadi")
+    base = [int(x[:2]) * 60 + int(x[3:]) for x in m.groups()]
+    when = day
+    for x in re.finditer(r"(\d{1,2})[\s-]+([A-Za-zА-Яа-яўқғҳ]+),?\s+(20\d\d)", t):
+        k = next((i for i, n in enumerate(MONTH) if x[2].lower().startswith(n)), None)
+        if k is not None:
+            when = datetime.date(int(x[3]), k + 1, int(x[1]))
+            break
+    if abs((day - when).days) > 3:
+        raise Fail("muslim.uz sanasi eski")
+    there = sun_times(*TOSHKENT, when)
+    if any(abs(a - b) > 15 for a, b in zip(base, there)):
+        raise Fail("muslim.uz vaqtlari shubhali")
+    here = sun_times(lat, lon, day)  # shahar va kun farqi quyosh bo'yicha
+    return [clock(a + b - c) for a, b, c in zip(base, here, there)]
+
+
+def find_namoz(q):
+    day, lat, lon, why = datetime.date.fromisoformat(q["date"]), float(q["lat"]), float(q["lon"]), ""
+    ch = q.get("ch") if re.fullmatch(r"[A-Za-z]\w{3,31}", q.get("ch") or "") else None
+    if ch:
+        try:
+            n = find_post(page(f"https://t.me/s/{ch}?q=%23namoz_vaqtlari"), ch, day) or find_post(page(f"https://t.me/s/{ch}"), ch, day)
+            if not n:
+                raise Fail("shu kunning posti hali yo'q")
+            with tempfile.TemporaryDirectory() as d:
+                get_picture(ch, n, q["chat"], f"{d}/p")
+                t = read_picture(f"{d}/p", sun_times(lat, lon, day), day)
+            return {"state": "done", "by": "masjid", "times": t, "link": f"https://t.me/{ch}/{n}"}
+        except Exception as e:
+            why = hide(e) if isinstance(e, Fail) else type(e).__name__
+            print("masjid:", type(e).__name__, hide(e), flush=True)
+    try:
+        return {"state": "done", "by": "muslim", "times": from_muslim(lat, lon, day), "link": "https://muslim.uz", "why": why}
+    except Exception as e:
+        print("muslim.uz:", type(e).__name__, hide(e), flush=True)
+        return {"state": "fail", "err": (why + "; " if why else "") + (hide(e) if isinstance(e, Fail) else "muslim.uz ochilmadi")}
+
+
+def namoz(q):
+    k = f"{q['date']}|{q.get('ch')}|{q['lat']}|{q['lon']}"
+    with LOCK:
+        s = NAMOZ.get(k)
+        old = s and s["state"] != "wait" and time.time() - s["at"] > (300 if s["state"] == "fail" or s.get("why") else 43200)
+        if s and not old:
+            return s
+        for x in [x for x, v in NAMOZ.items() if time.time() - v["at"] > 90000]:
+            del NAMOZ[x]
+        NAMOZ[k] = {"state": "wait", "at": time.time()}
+    def go():
+        try:
+            r = find_namoz(q)
+        except Exception as e:
+            r = {"state": "fail", "err": type(e).__name__}
+        NAMOZ[k] = {**r, "at": time.time()}
+    threading.Thread(target=go, daemon=True).start()
+    return NAMOZ[k]
+
+
+def outside(q):
+    """Ob-havo va kurs: Cloudflare'dan olib bo'lmasa, shu yerdan olinadi. Faqat shu ikki manzil."""
+    if q.get("what") == "kurs":
+        u = "https://cbu.uz/uz/arkhiv-kursov-valyut/json/" + (f"all/{q['date']}/" if re.fullmatch(r"\d{4}-\d\d-\d\d", str(q.get("date", ""))) else "")
+    else:
+        u = f"https://api.met.no/weatherapi/locationforecast/2.0/compact?lat={float(q['lat']):.2f}&lon={float(q['lon']):.2f}"
+    site = q.get("site") if str(q.get("site", "")).startswith("https://") else "https://t.me"
+    with urllib.request.urlopen(urllib.request.Request(u, headers={"user-agent": f"post-bot/{VERSION} {site}"}), timeout=15) as r:
+        return json.load(r)
+
+
 def quality(q, dur):
     """Siqish darajasi: (uzun tomoni, crf, eng yuqori bitreyt). Avto: 3 daqiqadan uzun video kuchliroq siqiladi."""
     light = q == "light" or (q != "high" and dur > 180)
@@ -330,6 +752,23 @@ def work(j, tick=lambda n: None):
     t0, kind, chat = time.time(), j.get("kind", "video"), j["chat"]
     with tempfile.TemporaryDirectory() as d:
         src, mark = f"{d}/in", f"{d}/m"
+        if kind in ("card", "daily"):
+            if j.get("mark"):
+                fetch(j["mark"]["file"], mark)
+            logo = mark if j.get("mark") else None
+            if kind == "card":
+                draw_card(j["art"], logo, f"{d}/card.jpg")
+            else:
+                if j.get("bg"):
+                    fetch(j["bg"], f"{d}/bg")
+                draw_daily(j["art"], f"{d}/bg" if j.get("bg") else None, logo, f"{d}/card.jpg")
+            r = send_file(chat, "sendPhoto", "photo", f"{d}/card.jpg", "card.jpg", "image/jpeg")
+            print(f"tayyor: {kind}, {time.time() - t0:.0f}s", flush=True)
+            try:
+                tg("deleteMessage", chat_id=chat, message_id=r["message_id"])
+            except Exception:
+                pass
+            return r["photo"][-1]["file_id"]
         get_video(j["file"], j.get("bytes", 0), src)
         t1 = time.time()
         if j.get("mark"):
@@ -407,9 +846,16 @@ class Web(BaseHTTPRequestHandler):
 
     def do_POST(self):
         n = int(self.headers.get("content-length") or 0)
-        if self.path not in ("/job", "/state") or not self.mine() or n > 20000:
+        if self.path not in ("/job", "/state", "/data", "/namoz") or not self.mine() or n > 20000:
             return self.reply(403, {"ok": False})
         j = json.loads(self.rfile.read(n))
+        if self.path == "/data":
+            try:
+                return self.reply(200, outside(j))
+            except Exception as e:
+                return self.reply(502, {"err": type(e).__name__})
+        if self.path == "/namoz":
+            return self.reply(200, namoz(j))
         if self.path == "/state":  # faqat holati, yangi ish boshlanmaydi
             return self.reply(200, JOBS.get(j["id"]) or {"state": "none"})
         with LOCK:  # bitta ish ikki marta boshlanmaydi
