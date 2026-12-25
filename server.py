@@ -1,4 +1,4 @@
-# POST BOT 13: video server. Video va dumaloq videoga watermark, qo'shiqqa nom va muqova qo'yadi,
+# POST BOT 14: video server. Video va dumaloq videoga watermark, qo'shiqqa nom va muqova qo'yadi,
 # matndan karta va kunlik ma'lumot rasmini chizadi, masjid rasmidan namoz vaqtini o'qiydi va tayyorini botga qaytaradi.
 # Render'da: BOT_TOKEN (shart). 20 MB dan katta video uchun: API_ID va API_HASH.
 # Token va kalitlar bu faylga YOZILMAYDI, faqat server sozlamalarida turadi.
@@ -11,7 +11,7 @@ BIG = API_ID.isdigit() and bool(API_HASH)
 API = os.environ.get("TG_API", "https://api.telegram.org")
 PRESET = os.environ.get("PRESET", "ultrafast")
 MB = 1024 * 1024
-VERSION = 13
+VERSION = 14
 MAX_MB = 200 if BIG else 20  # qabul qilinadigan video
 KEY = hashlib.sha256(("post-video:" + TOKEN).encode()).hexdigest()
 JOBS, LOCK, QUEUE = {}, threading.Lock(), queue.Queue()
@@ -434,8 +434,8 @@ def deg(n):
 
 
 def draw_daily(j, bg, mark, out):
-    """Kunlik ma'lumot: foydalanuvchi rasmi ustiga ob-havo, kurs va namoz vaqti."""
-    from PIL import Image, ImageDraw, ImageFilter, ImageOps
+    """Kunlik ma'lumot: foydalanuvchi rasmi ustida shaffof oynalar. Rasm ko'rinib turadi."""
+    from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps, ImageStat
     w, h = 1080, 1350
     im = None
     if bg:
@@ -445,85 +445,99 @@ def draw_daily(j, bg, mark, out):
             im = None
     if im is None:
         im = canvas(j.get("theme"))[0].resize((w, h))
-    im = Image.blend(im, Image.new("RGB", (w, h), (6, 12, 30)), 0.3)
-    top = Image.new("L", (1, h))
+    # Faqat tepa (sarlavha) va past (manba) sal qoraytiriladi
+    veil = Image.new("L", (1, h))
     for y in range(h):
-        top.putpixel((0, y), max(0, 130 - y // 3) if y < 400 else max(0, (y - 1150) // 2))
-    im.paste(Image.new("RGB", (w, h), (4, 8, 22)), (0, 0), top.resize((w, h)))
-    soft = im.resize((w // 6, h // 6)).filter(ImageFilter.GaussianBlur(5)).resize((w, h))
-    soft = Image.blend(soft, Image.new("RGB", (w, h), (8, 16, 42)), 0.56)
-    gold, dim = "#ffd27a", (255, 255, 255, 215)
+        veil.putpixel((0, y), round(max(0, 1 - y / 330) * 135 if y < 330 else max(0, (y - 1130) / 220) * 185))
+    im.paste(Image.new("RGB", (w, h), (4, 8, 22)), (0, 0), veil.resize((w, h)))
+    soft = im.resize((w // 4, h // 4)).filter(ImageFilter.GaussianBlur(2)).resize((w, h))
+    gold, dim = (255, 214, 130, 255), (255, 255, 255, 235)
+    ink = Image.new("RGBA", (w, h), (255, 255, 255, 0))  # yozuvlar alohida: tagiga soya tushadi
+    d = ImageDraw.Draw(ink)
 
-    def glass(x0, y0, x1, y1, r=34):
+    def glass(x0, y0, x1, y1, r=30):
         m = Image.new("L", (w, h), 0)
         ImageDraw.Draw(m).rounded_rectangle((x0, y0, x1, y1), r, fill=255)
-        im.paste(soft, (0, 0), m)
-        ImageDraw.Draw(im, "RGBA").rounded_rectangle((x0, y0, x1, y1), r, outline=(255, 255, 255, 60), width=2)
+        part = soft.crop((x0, y0, x1, y1))
+        light = ImageStat.Stat(part.convert("L")).mean[0]
+        k = min(0.46, max(0.14, 0.14 + (light - 60) / 520))  # yorug' rasmda to'qroq, to'q rasmda ochroq
+        im.paste(Image.blend(soft, Image.new("RGB", (w, h), (14, 24, 52)), k), (0, 0), m)
+        ImageDraw.Draw(im, "RGBA").rounded_rectangle((x0, y0, x1, y1), r, outline=(255, 255, 255, 95), width=2)
 
     wx, rates, pray = j.get("wx"), j.get("rates") or [], j.get("namoz")
-    y0, y1 = 270, 690 if pray else 1000
+    L, X = 80, w - 80
+    p0, p1 = 890, 1180
+    y1 = p0 - 24 if pray else p1
+    y0 = y1 - 240
+    mid = (L + X) // 2
+    wr, rl = (mid - 12 if rates else X), (mid + 12 if wx else L)
     if wx:
-        glass(60, y0, 520 if rates else w - 60, y1)
+        glass(L, y0, wr, y1)
     if rates:
-        glass(550 if wx else 60, y0, w - 60, y1)
+        glass(rl, y0, X, y1)
     if pray:
-        glass(60, 720 if wx or rates else 420, w - 60, 1190)
-    d = ImageDraw.Draw(im, "RGBA")
+        glass(L, p0, X, p1)
+
+    def fit(t, room, top, low, bold=True):
+        return font(next((z for z in range(top, low, -2) if font(z, bold).getlength(t) <= room), low), bold)
+
     title = plain(j["title"])
-    size = next((z for z in range(84, 39, -4) if font(z).getlength(title) <= w - 120), 40)
-    d.text((60, 110), title, font=font(size), fill="white", anchor="lm")
-    d.text((60, 194), plain(j["date"]), font=font(42, False), fill=gold, anchor="lm")
+    d.text((L, 112), title, font=fit(title, w - 160, 92, 44), fill="white", anchor="lm")
+    t = plain(j["date"])
+    d.text((L, 196), t, font=fit(t, w - 160, 42, 26, False), fill=gold, anchor="lm")
     if wx:
-        x1 = 520 if rates else w - 60
-        mid, span, c = (60 + x1) / 2, x1 - 60, (y0 + y1) / 2
-        sky(im, wx["icon"], 60 + span * 0.27, c - 80, 200)
-        d.text((60 + span * 0.72, c - 105), deg(wx["day"]), font=font(104), fill="white", anchor="mm")
-        d.text((60 + span * 0.72, c - 22), "kechasi " + deg(wx["night"]), font=font(30, False), fill=dim, anchor="mm")
+        span = wr - L
+        sky(ink, wx["icon"], L + span * 0.25, y0 + 84, 140)
+        d.text((L + span * 0.69, y0 + 66), deg(wx["day"]), font=font(74), fill="white", anchor="mm")
+        d.text((L + span * 0.69, y0 + 122), "kechasi " + deg(wx["night"]), font=font(26, False), fill=dim, anchor="mm")
         t = plain(wx["text"])
-        z = next((z for z in range(40, 23, -2) if font(z).getlength(t) <= span - 50), 24)
-        d.text((mid, c + 78), t, font=font(z), fill="white", anchor="mm")
-        d.text((mid, c + 138), f"Shamol {wx['wind']} m/s" + (f"  Yog'in {str(wx['rain']).replace('.', ',')} mm" if wx.get("rain") else ""), font=font(28, False), fill=dim, anchor="mm")
+        d.text((L + span / 2, y0 + 168), t, font=fit(t, span - 40, 32, 20), fill="white", anchor="mm")
+        t = f"Shamol {wx['wind']} m/s" + (f"  Yog'in {str(wx['rain']).replace('.', ',')} mm" if wx.get("rain") else "")
+        d.text((L + span / 2, y0 + 208), t, font=fit(t, span - 40, 24, 16, False), fill=dim, anchor="mm")
     if rates:
-        x0, step = 550 if wx else 60, (y1 - y0) / len(rates)
-        for n, r in enumerate(rates):
-            y = y0 + step * (n + 0.5)
-            if n:
-                d.line((x0 + 36, y0 + step * n, w - 96, y0 + step * n), fill=(255, 255, 255, 45), width=2)
-            d.text((x0 + 36, y), r["name"], font=font(34, False), fill=dim, anchor="lm")
-            up, x = r["diff"], w - 96
-            d.text((x, y - (16 if up else 0)), r["rate"], font=font(52), fill="white", anchor="rm")
-            if up:
-                t, col, f = f"{abs(up):.2f}".replace(".", ","), "#ffb0a0" if up > 0 else "#a8f0b8", font(26)
-                d.text((x, y + 34), t, font=f, fill=col, anchor="rm")
-                a = x - f.getlength(t) - 30
-                d.polygon([(a, y + 42), (a + 20, y + 42), (a + 10, y + 25)] if up > 0 else [(a, y + 26), (a + 20, y + 26), (a + 10, y + 43)], fill=col)
+        r, c, up = rates[0], (rl + X) / 2, rates[0]["diff"]
+        d.text((c, y0 + 44), r["name"] + " kursi", font=font(30, False), fill=dim, anchor="mm")
+        f, g = font(68), font(28, False)
+        a, b = f.getlength(r["rate"]), g.getlength("so'm")
+        x = c - (a + 12 + b) / 2
+        d.text((x, y0 + 132), r["rate"], font=f, fill="white", anchor="ls")
+        d.text((x + a + 12, y0 + 132), "so'm", font=g, fill=dim, anchor="ls")
+        if up:
+            t, f, col = f"{abs(up):.2f}".replace(".", ",") + " so'm", font(28), "#ffc2b4" if up > 0 else "#b6f5c4"
+            n = f.getlength(t)
+            x = c - (n + 32) / 2
+            d.polygon([(x, y0 + 182), (x + 22, y0 + 182), (x + 11, y0 + 163)] if up > 0 else [(x, y0 + 164), (x + 22, y0 + 164), (x + 11, y0 + 183)], fill=col)
+            d.text((x + 32, y0 + 173), t, font=f, fill=col, anchor="lm")
+            d.text((c, y0 + 210), "oldingi kursga nisbatan", font=font(22, False), fill=dim, anchor="mm")
+        else:
+            d.text((c, y0 + 180), "o'zgarmadi", font=font(26, False), fill=dim, anchor="mm")
     if pray:
-        a = 720 if wx or rates else 420
         t = plain(pray["title"])
-        z = next((z for z in range(42, 23, -2) if font(z).getlength(t) <= w - 200), 24)
-        d.text((w / 2, a + 56), t, font=font(z), fill=gold, anchor="mm")
+        d.text((w / 2, p0 + 42), t, font=fit(t, X - L - 80, 34, 22), fill=gold, anchor="mm")
         rows = pray["rows"]
-        lines = [rows[:3], rows[3:]] if len(rows) != 5 else [rows[:1] + rows[1:3], rows[3:]]
-        for n, line in enumerate(lines):
+        for n, line in enumerate([rows[:3], rows[3:]]):
             for i, (name, at) in enumerate(line):
-                x, y = 60 + (w - 120) * (i + 0.5) / len(line), a + 142 + n * (1190 - a - 120) / 2
-                d.text((x, y), name, font=font(34, False), fill=dim, anchor="mm")
-                d.text((x, y + 62), at, font=font(68), fill="white", anchor="mm")
-    y = 1268
+                x, y = L + (X - L) * (i + 0.5) / len(line), p0 + 94 + n * 98
+                d.text((x, y), name, font=font(26, False), fill=dim, anchor="mm")
+                d.text((x, y + 42), at, font=font(50), fill="white", anchor="mm")
+    y = 1272
     if mark:
         try:
             m = Image.open(mark).convert("RGBA")
             q = 84 if m.width / m.height < 2 else 54
-            m = m.resize((max(1, min(480, round(m.width * q / m.height))), q))
-            im.paste(m, (60, y - q // 2), m)
+            m = m.resize((max(1, min(440, round(m.width * q / m.height))), q))
+            ink.paste(m, (L, y - q // 2), m)
         except OSError:
             mark = None
     if not mark:
-        d.text((60, y), plain(j["brand"]), font=font(38), fill="white", anchor="lm")
-    src = [f"Namoz: {pray['src']}" if pray else "", " · ".join(x for x in ("Ob-havo: MET Norway, CC BY 4.0" if wx else "", "Kurs: cbu.uz" if rates else "") if x)]
+        d.text((L, y), plain(j["brand"]), font=font(38), fill="white", anchor="lm")
+    src = [f"Namoz: {pray['src']}" if pray else "", "Ob-havo: MET Norway, CC BY 4.0" if wx else "", "Dollar: cbu.uz" if rates else ""]
     src = [x for x in src if x]
     for n, t in enumerate(src):
-        d.text((w - 60, y + (n - (len(src) - 1) / 2) * 28), plain(t), font=font(19, False), fill=(255, 255, 255, 180), anchor="rm")
+        d.text((X, y + (n - (len(src) - 1) / 2) * 29), plain(t), font=font(21, False), fill=(255, 255, 255, 225), anchor="rm")
+    shade = ink.getchannel("A").resize((w // 2, h // 2)).filter(ImageFilter.GaussianBlur(3)).resize((w, h))
+    im.paste(Image.new("RGB", (w, h), (0, 4, 16)), (0, 0), ImageChops.offset(shade, 0, 2).point(lambda v: min(200, round(v * 1.1))))
+    im.paste(ink, (0, 0), ink)
     im.save(out, quality=93)
 
 
