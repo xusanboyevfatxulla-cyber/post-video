@@ -1,4 +1,4 @@
-# POST BOT 14: video server. Video va dumaloq videoga watermark, qo'shiqqa nom va muqova qo'yadi,
+# POST BOT 16: video server. Video va dumaloq videoga watermark, qo'shiqqa nom va muqova qo'yadi,
 # matndan karta va kunlik ma'lumot rasmini chizadi, masjid rasmidan namoz vaqtini o'qiydi va tayyorini botga qaytaradi.
 # Render'da: BOT_TOKEN (shart). 20 MB dan katta video uchun: API_ID va API_HASH.
 # Token va kalitlar bu faylga YOZILMAYDI, faqat server sozlamalarida turadi.
@@ -11,7 +11,7 @@ BIG = API_ID.isdigit() and bool(API_HASH)
 API = os.environ.get("TG_API", "https://api.telegram.org")
 PRESET = os.environ.get("PRESET", "ultrafast")
 MB = 1024 * 1024
-VERSION = 14
+VERSION = 16
 MAX_MB = 200 if BIG else 20  # qabul qilinadigan video
 KEY = hashlib.sha256(("post-video:" + TOKEN).encode()).hexdigest()
 JOBS, LOCK, QUEUE = {}, threading.Lock(), queue.Queue()
@@ -492,10 +492,27 @@ def draw_daily(j, bg, mark, out):
         d.text((L + span * 0.69, y0 + 122), "kechasi " + deg(wx["night"]), font=font(26, False), fill=dim, anchor="mm")
         t = plain(wx["text"])
         d.text((L + span / 2, y0 + 168), t, font=fit(t, span - 40, 32, 20), fill="white", anchor="mm")
-        t = f"Shamol {wx['wind']} m/s" + (f"  Yog'in {str(wx['rain']).replace('.', ',')} mm" if wx.get("rain") else "")
+        t = "" if wx.get("wind") is None else f"Shamol {wx['wind']} m/s" + (f"  Yog'in {str(wx['rain']).replace('.', ',')} mm" if wx.get("rain") else "")
         d.text((L + span / 2, y0 + 208), t, font=fit(t, span - 40, 24, 16, False), fill=dim, anchor="mm")
-    if rates:
+    if len(rates) > 1:  # ro'yxat: 2-4 ta valyuta
+        step = (y1 - y0) / len(rates)
+        big, small = (40, 24) if len(rates) < 4 else (36, 21)
+        for n, r in enumerate(rates):
+            y, up = y0 + step * (n + 0.5), r.get("diff")
+            if n:
+                d.line((rl + 28, y0 + step * n, X - 28, y0 + step * n), fill=(255, 255, 255, 90), width=2)
+            d.text((rl + 28, y), r["name"], font=font(30, False), fill=dim, anchor="lm")
+            f, g = font(big), font(small)
+            d.text((X - 28, y), r["rate"], font=f, fill="white", anchor="rm")
+            if up:
+                t, col = f"{abs(up):.2f}".replace(".", ","), "#ffc2b4" if up > 0 else "#b6f5c4"
+                x = X - 28 - f.getlength(r["rate"]) - 18 - g.getlength(t)
+                d.text((x, y + 2), t, font=g, fill=col, anchor="lm")
+                d.polygon([(x - 24, y + 9), (x - 8, y + 9), (x - 16, y - 5)] if up > 0 else [(x - 24, y - 4), (x - 8, y - 4), (x - 16, y + 10)], fill=col)
+    elif rates:
         r, c, up = rates[0], (rl + X) / 2, rates[0]["diff"]
+        if up is None:
+            y0 += 34  # farqi yozilmasa, o'rtaga tushadi
         d.text((c, y0 + 44), r["name"] + " kursi", font=font(30, False), fill=dim, anchor="mm")
         f, g = font(68), font(28, False)
         a, b = f.getlength(r["rate"]), g.getlength("so'm")
@@ -509,7 +526,7 @@ def draw_daily(j, bg, mark, out):
             d.polygon([(x, y0 + 182), (x + 22, y0 + 182), (x + 11, y0 + 163)] if up > 0 else [(x, y0 + 164), (x + 22, y0 + 164), (x + 11, y0 + 183)], fill=col)
             d.text((x + 32, y0 + 173), t, font=f, fill=col, anchor="lm")
             d.text((c, y0 + 210), "oldingi kursga nisbatan", font=font(22, False), fill=dim, anchor="mm")
-        else:
+        elif up is not None:
             d.text((c, y0 + 180), "o'zgarmadi", font=font(26, False), fill=dim, anchor="mm")
     if pray:
         t = plain(pray["title"])
@@ -531,7 +548,7 @@ def draw_daily(j, bg, mark, out):
             mark = None
     if not mark:
         d.text((L, y), plain(j["brand"]), font=font(38), fill="white", anchor="lm")
-    src = [f"Namoz: {pray['src']}" if pray else "", "Ob-havo: MET Norway, CC BY 4.0" if wx else "", "Dollar: cbu.uz" if rates else ""]
+    src = [f"Namoz: {pray['src']}" if pray else "", "Ob-havo: MET Norway, CC BY 4.0" if wx else "", "Valyuta kursi: cbu.uz" if rates else ""]
     src = [x for x in src if x]
     for n, t in enumerate(src):
         d.text((X, y + (n - (len(src) - 1) / 2) * 29), plain(t), font=font(21, False), fill=(255, 255, 255, 225), anchor="rm")
