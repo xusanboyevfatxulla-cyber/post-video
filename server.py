@@ -1,4 +1,4 @@
-# POST BOT 17: video server. Video va dumaloq videoga watermark, qo'shiqqa nom va muqova qo'yadi,
+# POST BOT 18: video server. Video va dumaloq videoga watermark, qo'shiqqa nom va muqova qo'yadi,
 # matndan karta va kunlik ma'lumot rasmini chizadi, masjid rasmidan namoz vaqtini o'qiydi va tayyorini botga qaytaradi.
 # Render'da: BOT_TOKEN (shart). 20 MB dan katta video uchun: API_ID va API_HASH.
 # Token va kalitlar bu faylga YOZILMAYDI, faqat server sozlamalarida turadi.
@@ -11,7 +11,7 @@ BIG = API_ID.isdigit() and bool(API_HASH)
 API = os.environ.get("TG_API", "https://api.telegram.org")
 PRESET = os.environ.get("PRESET", "ultrafast")
 MB = 1024 * 1024
-VERSION = 17
+VERSION = 18
 MAX_MB = 200 if BIG else 20  # qabul qilinadigan video
 KEY = hashlib.sha256(("post-video:" + TOKEN).encode()).hexdigest()
 JOBS, LOCK, QUEUE = {}, threading.Lock(), queue.Queue()
@@ -1095,6 +1095,32 @@ def loop():
             tell(j, s)
 
 
+RUN = {"on": False, "again": False}
+
+
+def runner(url):
+    """Botdagi navbatni yurgizadi: postlar bittalab, har biri alohida so'rovda chiqadi."""
+    bad = 0
+    for _ in range(300):
+        RUN["again"] = False
+        try:
+            req = urllib.request.Request(url, b"{}", {"x-key": KEY, "content-type": "application/json", "user-agent": "post-video"})
+            with urllib.request.urlopen(req, timeout=150) as r:
+                a = json.load(r)
+            bad = 0
+        except Exception as e:
+            print("navbat:", type(e).__name__, hide(e), flush=True)
+            bad += 1
+            a = {"more": bad < 3, "wait": 10}
+        if not a.get("more"):
+            with LOCK:
+                if not RUN["again"]:
+                    RUN["on"] = False
+                    return
+        time.sleep(min(90, max(0.5, float(a.get("wait") or 1))))
+    RUN["on"] = False
+
+
 class Web(BaseHTTPRequestHandler):
     def reply(self, code, data, kind="application/json"):
         b = data.encode() if isinstance(data, str) else json.dumps(data).encode()
@@ -1121,7 +1147,7 @@ class Web(BaseHTTPRequestHandler):
 
     def do_POST(self):
         n = int(self.headers.get("content-length") or 0)
-        if self.path not in ("/job", "/state", "/data", "/namoz") or not self.mine() or n > 20000:
+        if self.path not in ("/job", "/state", "/data", "/namoz", "/run") or not self.mine() or n > 20000:
             return self.reply(403, {"ok": False})
         j = json.loads(self.rfile.read(n))
         if self.path == "/data":
@@ -1129,6 +1155,12 @@ class Web(BaseHTTPRequestHandler):
                 return self.reply(200, outside(j))
             except Exception as e:
                 return self.reply(502, {"err": type(e).__name__})
+        if self.path == "/run":
+            with LOCK:
+                start, RUN["on"], RUN["again"] = not RUN["on"], True, True
+            if start:
+                threading.Thread(target=runner, args=(j["cb"],), daemon=True).start()
+            return self.reply(200, {"ok": True})
         if self.path == "/namoz":
             return self.reply(200, namoz(j))
         if self.path == "/state":  # faqat holati, yangi ish boshlanmaydi
