@@ -11,7 +11,7 @@ BIG = API_ID.isdigit() and bool(API_HASH)
 API = os.environ.get("TG_API", "https://api.telegram.org")
 PRESET = os.environ.get("PRESET", "ultrafast")
 MB = 1024 * 1024
-VERSION = 18
+VERSION = 19
 MAX_MB = 200 if BIG else 20  # qabul qilinadigan video
 KEY = hashlib.sha256(("post-video:" + TOKEN).encode()).hexdigest()
 JOBS, LOCK, QUEUE = {}, threading.Lock(), queue.Queue()
@@ -165,17 +165,38 @@ def place(w, h, m):
     return round(lw), max(1, round(lh)), max(0, round(x)), max(0, round(y))
 
 
-def path(w, h, lw, lh, x, y, dur, move):
-    """Harakat: bitta yurish butun video davomiga cho'ziladi, shuning uchun uzun videoda sekin yuradi."""
+SPEEDS = {"slow": 0.1, "mid": 0.17, "fast": 0.28}  # soniyasiga videoning qisqa tomonidan qancha qismini bosadi
+
+
+def pace(side, m):
+    """Belgi tezligi (piksel/soniya). Video uzunligiga bog'liq emas: hamma videoda bir xil."""
+    return max(4, side * SPEEDS.get(m.get("speed"), SPEEDS["slow"]))
+
+
+def sway(length, v):
+    """0 dan length gacha borib, xuddi shu tezlikda qaytadi."""
+    return f"({length}-abs(mod(t*{v:.3f},{2 * length})-{length}))" if length > 0 else "0"
+
+
+def path(w, h, lw, lh, x, y, v, move):
     gap = round(min(w, h) * 0.03)
-    p, sx, sy = f"min(t/{dur:.3f},1)", max(0, w - lw - 2 * gap), max(0, h - lh - 2 * gap)
-    if move == "lr":  # chapdan o'ngga
-        return f"{gap}+{sx}*{p}", y
-    if move == "tb":  # tepadan pastga
-        return x, f"{gap}+{sy}*{p}"
-    if move == "snake":  # ilon: chap-o'ng to'lqinlanib pastga tushadi
-        turns = min(9, max(3, round(dur / 8)))
-        return f"{gap}+{sx}*(1-cos(PI*{turns}*{p}))/2", f"{gap}+{sy}*{p}"
+    sx, sy = max(0, w - lw - 2 * gap), max(0, h - lh - 2 * gap)
+    if move == "lr":  # chapdan o'ngga va orqaga
+        return f"{gap}+{sway(sx, v)}", y
+    if move == "tb":  # tepadan pastga va orqaga
+        return x, f"{gap}+{sway(sy, v)}"
+    if move == "snake":  # ilon izi: to'g'ri yo'l va yarim doira burilishlar. Tezlik hech qayerda o'zgarmaydi
+        if sx < 8 or sy < 8:
+            return path(w, h, lw, lh, x, y, v, "tb" if sy > sx else "lr")
+        rows = max(2, round(sy / (sx * 0.6)))
+        r = min(sx / 2, sy / (2 * rows))
+        lane = max(0, sx - 2 * r)
+        one = lane + math.pi * r  # bitta yo'lak va burilish
+        whole = rows * one + lane
+        # 0: yo'lda bosilgan masofa, 1: nechanchi yo'lak, 2: yo'lak ichidagi joyi, 3: burilish burchagi
+        at = f"st(0,{whole:.3f}-abs(mod(t*{v:.3f},{2 * whole:.3f})-{whole:.3f}));st(1,min({rows},floor(ld(0)/{one:.3f})));st(2,ld(0)-ld(1)*{one:.3f});st(3,max(0,ld(2)-{lane:.3f})/{r:.3f});"
+        side = f"({r:.3f}+min(ld(2),{lane:.3f})+{r:.3f}*sin(ld(3)))"
+        return (f"{at}{gap}+if(mod(ld(1),2),{sx}-{side},{side})", f"{at}{gap}+ld(1)*{2 * r:.3f}+{r:.3f}*(1-cos(ld(3)))")
     return x, y
 
 
@@ -184,7 +205,7 @@ def seconds(log):
     return max(0.5, int(t[1]) * 3600 + int(t[2]) * 60 + float(t[3])) if t else 60
 
 
-def circle(side, m, dur):
+def circle(side, m):
     """Dumaloq video: belgi doira ichidan chiqib ketmaydi."""
     r, lw0 = side / 2 * 0.95, place(side, side, m)[0]
     lw = round(min(lw0 * 1.15, side * 0.62))
@@ -197,18 +218,18 @@ def circle(side, m, dur):
     reach = (r * r - (lw / 2) ** 2) ** 0.5  # markazdan yuqori-pastga eng uzoq chegara
     top, bottom = side / 2 - reach, side / 2 + reach - lh
     x, y = (side - lw) / 2, {"t": top, "c": (side - lh) / 2, "b": bottom}[m["pos"][0]]
-    p, move = f"min(t/{dur:.3f},1)", m.get("move")
+    v, move = pace(side, m), m.get("move")
     if move == "lr":
         y = (side - lh) / 2 if half(y) - lw / 2 < side * 0.12 else y  # chetda yurishga joy kam bo'lsa, o'rtadan yuradi
         run = max(0, half(y) * 2 - lw)
-        x = f"{(side - lw - run) / 2:.1f}+{run:.1f}*{p}"
+        x = f"{(side - lw - run) / 2:.1f}+{sway(round(run), v)}"
     elif move == "tb":
-        y = f"{top:.1f}+{bottom - top:.1f}*{p}"
+        y = f"{top:.1f}+{sway(round(bottom - top), v)}"
     elif move == "snake":  # har balandlikda doira kengligiga moslashadi
-        turns = min(9, max(3, round(dur / 6)))
-        at = f"({top:.1f}+{bottom - top:.1f}*{p})"
+        run = max(20, half((side - lh) / 2) * 2 - lw)  # o'rtadagi eng keng yo'l
+        at = f"({top:.1f}+{sway(round(bottom - top), v * 0.35)})"
         far = f"max(abs({at}-{side / 2}),abs({at}+{lh}-{side / 2}))"
-        x = f"{(side - lw) / 2:.1f}-cos(PI*{turns}*{p})*max(0,sqrt(max(0,{r * r:.1f}-{far}*{far}))-{lw / 2})"
+        x = f"{(side - lw) / 2:.1f}-(1-2*abs(mod(t*{v / run:.4f},2)-1))*max(0,sqrt(max(0,{r * r:.1f}-{far}*{far}))-{lw / 2})"
         y = at
     return lw, lh, x if isinstance(x, str) else round(x), y if isinstance(y, str) else round(y)
 
@@ -217,7 +238,7 @@ def render_note(src, mark, m, d, tick):
     first, out = f"{d}/f.png", f"{d}/note.mp4"
     dur = seconds(ff("-i", src, "-map", "0:v:0", "-frames:v", 1, first))
     side = min(640, min(png_size(first)) // 2 * 2)
-    lw, lh, x, y = circle(side, m, min(dur, 60))
+    lw, lh, x, y = circle(side, m)
     graph = (f"[0:v:0]crop='min(iw,ih)':'min(iw,ih)',scale={side}:{side},setsar=1[v];[1:v]scale={lw}:{lh},format=rgba,colorchannelmixer=aa={m['opacity'] / 100}[m];"
              f"[v][m]overlay='{x}':'{y}',format=yuv420p[o]")
     ff("-i", src, "-i", mark, "-filter_complex", graph, "-map", "[o]", "-map", "0:a:0?", "-t", 60, "-c:v", "libx264", "-preset", "veryfast", "-crf", 24,
@@ -975,7 +996,7 @@ def render(src, mark, m, d, tick=lambda n: None):
     k = min(1, side / max(w, h))
     w, h = max(2, round(w * k / 2) * 2), max(2, round(h * k / 2) * 2)
     lw, lh, x, y = place(w, h, m)
-    x, y = path(w, h, lw, lh, x, y, dur, m.get("move"))
+    x, y = path(w, h, lw, lh, x, y, pace(min(w, h), m), m.get("move"))
     own = os.path.getsize(src) * 8 / dur  # asl fayldan og'ir bo'lib ketmasin, chegaradan ham oshmasin
     room = (190 if BIG else 46) * MB * 8 / dur * 0.92 - 130_000
     rate = int(max(250_000, min(top, own * 1.05, room)))
