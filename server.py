@@ -11,7 +11,7 @@ BIG = API_ID.isdigit() and bool(API_HASH)
 API = os.environ.get("TG_API", "https://api.telegram.org")
 PRESET = os.environ.get("PRESET", "ultrafast")
 MB = 1024 * 1024
-VERSION = 19
+VERSION = 20
 MAX_MB = 200 if BIG else 20  # qabul qilinadigan video
 KEY = hashlib.sha256(("post-video:" + TOKEN).encode()).hexdigest()
 JOBS, LOCK, QUEUE = {}, threading.Lock(), queue.Queue()
@@ -561,6 +561,10 @@ def draw_daily(j, bg, mark, out):
         for n, line in enumerate([rows[:3], rows[3:]]):
             for i, (name, at) in enumerate(line):
                 x, y = L + (X - L) * (i + 0.5) / len(line), p0 + 94 + n * 98
+                if len(rows) <= 3:  # vaqt kam (juma): yirik va oynaning o'rtasida
+                    d.text((x, p0 + 114), name, font=fit(name, (X - L) / len(line) - 40, 36, 22, False), fill=dim, anchor="mm")
+                    d.text((x, p0 + 196), at, font=font(92 if len(rows) < 3 else 76), fill="white", anchor="mm")
+                    continue
                 d.text((x, y), name, font=font(26, False), fill=dim, anchor="mm")
                 d.text((x, y + 42), at, font=font(50), fill="white", anchor="mm")
     y = 1272
