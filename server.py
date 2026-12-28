@@ -1,8 +1,8 @@
-# POST BOT 18: video server. Video va dumaloq videoga watermark, qo'shiqqa nom va muqova qo'yadi,
+# POST BOT 24: video server. Video va dumaloq videoga watermark, qo'shiqqa nom va muqova qo'yadi,
 # matndan karta va kunlik ma'lumot rasmini chizadi, masjid rasmidan namoz vaqtini o'qiydi va tayyorini botga qaytaradi.
 # Render'da: BOT_TOKEN (shart). 20 MB dan katta video uchun: API_ID va API_HASH.
 # Token va kalitlar bu faylga YOZILMAYDI, faqat server sozlamalarida turadi.
-import asyncio, datetime, glob, hashlib, hmac, html, http.client, json, math, os, queue, re, shutil, struct, subprocess, tempfile, threading, time, urllib.parse, urllib.request
+import asyncio, collections, datetime, functools, glob, hashlib, hmac, html, http.client, json, math, os, queue, re, shutil, struct, subprocess, tempfile, threading, time, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TOKEN = os.environ.get("BOT_TOKEN", "").strip()
@@ -11,7 +11,7 @@ BIG = API_ID.isdigit() and bool(API_HASH)
 API = os.environ.get("TG_API", "https://api.telegram.org")
 PRESET = os.environ.get("PRESET", "ultrafast")
 MB = 1024 * 1024
-VERSION = 20
+VERSION = 21
 MAX_MB = 200 if BIG else 20  # qabul qilinadigan video
 KEY = hashlib.sha256(("post-video:" + TOKEN).encode()).hexdigest()
 JOBS, LOCK, QUEUE = {}, threading.Lock(), queue.Queue()
@@ -953,6 +953,171 @@ def find_namoz(q):
     return {"state": "fail", "err": (why + "; " if why else "") + bad}
 
 
+# ---------- Ramazon taqvimi rasmdan ----------
+
+def words(im, psm, d):
+    """Rasmdagi vaqtlar [(daqiqa, x, y)] va kun raqamlari [(son, x, y)]."""
+    im.save(f"{d}/w.png")
+    t = subprocess.run(["tesseract", f"{d}/w.png", "-", "--psm", psm, "-l", "eng", "tsv"], capture_output=True, text=True, errors="replace", timeout=400).stdout
+    times, nums = [], []
+    for r in t.splitlines()[1:]:
+        c = r.split("\t")
+        if len(c) < 12 or not c[11].strip() or float(c[10]) < 20:
+            continue
+        x, y, w, h, v = int(c[6]), int(c[7]), int(c[8]), int(c[9]), c[11].strip()
+        found = list(re.finditer(r"(?<!\d)([012]?\d)\s?[:.\-–;]\s?([0-5]\d)(?!\d)", v))
+        for m in found:
+            if int(m[1]) < 24:
+                times.append((int(m[1]) * 60 + int(m[2]), x + w * (m.start() + m.end()) / 2 / len(v), y + h / 2))
+        m = re.match(r"\D?0?(\d{1,2})(?!\d)", v)
+        if m and 1 <= int(m[1]) <= 31:
+            nums.append((int(m[1]), x + w / 2, y + h / 2))
+    return times, nums
+
+
+def groups(vals, gap):
+    out = []
+    for v in sorted(vals):
+        if out and v - out[-1][-1] <= gap:
+            out[-1].append(v)
+        else:
+            out.append([v])
+    return out
+
+
+def middle(v):
+    v = sorted(v)
+    return v[len(v) // 2]
+
+
+def table(times, nums, W, est, guess):
+    """Vaqtlardan jadval yig'adi: {kun: (saharlik, iftorlik)}. Hisoblangan vaqtga yaqin bo'lmagani olinmaydi."""
+    days = [est(guess + datetime.timedelta(i)) for i in range(-2, 32)]
+    near = lambda t, k: any(abs(t - e[k]) <= 12 for e in days)
+    sah, ift = [x for x in times if near(x[0], 0)], [x for x in times if near(x[0], 4)]
+    cols = [g for g in groups([x[1] for x in sah], W * 0.03) if len({round(x[2] / 12) for x in sah if g[0] <= x[1] <= g[-1]}) >= 5]
+    if not cols:
+        return None
+    size = lambda g: len(groups([x[2] for x in sah if g[0] <= x[1] <= g[-1]], 6))
+    if len(cols) > 1 and size(cols[0]) >= 24:
+        cols = cols[:1]  # bitta uzun jadvalda ikkita yaqin ustun (saharlik va bomdod): birinchisi
+    ys = [[middle(g) for g in groups([x[2] for x in sah if c[0] <= x[1] <= c[-1]], 6)] for c in cols]
+    steps = [b - a for y in ys for a, b in zip(y, y[1:])]
+    step = middle(steps)
+    good = [a for a in steps if abs(a - step) < step * 0.25]
+    step = sum(good) / len(good)
+    top = min(y[0] for y in ys)
+    # qatorlar bir tekis bo'lmasa ham, har qadam alohida sanaladi
+    place = []
+    for y in ys:
+        at, m = round((y[0] - top) / step), {}
+        for i, v in enumerate(y):
+            at += round((v - y[i - 1]) / step) if i else 0
+            m[v] = at
+        place.append(m)
+    per = max(max(m.values()) for m in place) + 1
+    if per * len(cols) > 33 + per:
+        return None
+    a_votes, b_votes, dom, num = {}, {}, {}, {}
+    for p, (c, m) in enumerate(zip(cols, place)):
+        right = cols[p + 1][0] if p + 1 < len(cols) else W * 2
+        left = cols[p - 1][-1] if p else 0
+        cx = middle(c)
+        pick = lambda y: next((i for v, i in m.items() if abs(v - y) < step * 0.4), None)
+        gaps = [min((b[1] - cx for b in ift if cx < b[1] < right and abs(b[2] - v) < step * 0.4), default=None) for v in m]
+        gaps = [g for g in gaps if g is not None]
+        if len(gaps) < 4:
+            return None
+        dx = middle(gaps)
+        for t, x, y in sah:
+            if c[0] <= x <= c[-1] and pick(y) is not None:
+                a_votes.setdefault(p * per + pick(y), []).append(t)
+        for t, x, y in ift:
+            if abs(x - cx - dx) < W * 0.03 and pick(y) is not None:
+                b_votes.setdefault(p * per + pick(y), []).append(t)
+        for n, x, y in nums:
+            if left + (dx * 1.2 if p else 0) < x < c[0] - 5 and pick(y) is not None:
+                num.setdefault(p * per + pick(y), set()).add(n)
+    # sana: qatordagi kun raqamlari qaysi boshlanishga mos kelsa
+    score = lambda k: sum((guess + datetime.timedelta(k + i)).day in v for i, v in num.items())
+    best = max(range(-3, 9), key=lambda k: (score(k), -abs(k)))
+    sure = score(best) >= max(5, len(num) * 0.5)
+    first = guess + datetime.timedelta(best if sure else 0)
+    skip = max(range(0, 9), key=lambda k: (sum(i + 1 + k in v for i, v in num.items()), -k))  # yuqoridan o'qilmay qolgan qatorlar
+    skip = skip if sum(i + 1 + skip in v for i, v in num.items()) >= max(5, len(num) * 0.5) else 0
+    top_vote = lambda v: (lambda c: c[0][0] if len(c) == 1 or c[0][1] > c[1][1] else None)(collections.Counter(v).most_common(2))
+    res = {}
+    for k, votes in ((0, a_votes), (4, b_votes)):
+        val = {i: top_vote(v) for i, v in votes.items()}
+        off = {i: v - est(first + datetime.timedelta(i))[k] for i, v in val.items() if v is not None and 0 <= i < 31}
+        for i, r in off.items():  # qo'shni kunlardan ajralib qolgan vaqt xato o'qilgan
+            by = [off[j] for j in off if j != i and abs(j - i) <= 5]
+            if len(by) >= 3 and abs(r - middle(by)) <= 2:
+                res.setdefault(i, {})[k] = val[i]
+    rows = {first + datetime.timedelta(i): (v[0], v[4]) for i, v in sorted(res.items()) if len(v) == 2 and i + skip < 30}
+    solid = sum(1 for i in res if len(a_votes.get(i, [])) > 1 and len(b_votes.get(i, [])) > 1)
+    return {"rows": rows, "sure": sure, "start": first - datetime.timedelta(skip), "solid": solid} if rows else None
+
+
+def read_calendar(path, lat, lon, guess):
+    from PIL import Image, ImageOps, ImageFilter, ImageChops
+    im = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
+    k = min(2600 / im.height, 2400 / im.width)
+    g = ImageOps.autocontrast(im.convert("L").resize((round(im.width * k), round(im.height * k)), Image.LANCZOS))
+    est = functools.lru_cache(None)(lambda day: sun_times(lat, lon, day))
+    flat = lambda a: ImageOps.autocontrast(ImageChops.subtract(a, a.filter(ImageFilter.BoxBlur(40)), 1, 128), cutoff=1)
+    times, nums, best = [], [], None
+    with tempfile.TemporaryDirectory() as d:
+        for f, psm in ((lambda: g, "6"), (lambda: g, "11"), (lambda: flat(g), "11"), (lambda: ImageOps.invert(flat(g)), "6")):
+            a, b = words(f(), psm, d)
+            times += a
+            nums += b
+            r = table(times, nums, g.width, est, guess) if len(times) > 20 else None
+            if r and (not best or len(r["rows"]) >= len(best["rows"])):
+                best = r
+            if best and best["solid"] >= 29 and len(best["rows"]) >= 29:
+                break
+    if not best or len(best["rows"]) < 15:
+        raise Fail("rasmdagi jadval aniq o'qilmadi")
+    out = []
+    for day, (a, b) in best["rows"].items():
+        here, there = est(day), sun_times(*TOSHKENT, day)
+        out.append([day.isoformat(), clock(a), clock(b), round(here[0] - there[0]), round(here[4] - there[4])])
+    return {"rows": out, "sure": best["sure"], "start": best["start"].isoformat()}
+
+
+def find_calendar(ch, guess):
+    """Masjid kanalidan shu yilgi Ramazon taqvimi rasmli postlarini topadi, yangisi oldin."""
+    found = {}
+    for w in ("Рамазон", "Ramazon", "тақвим", "taqvim"):
+        text = page(f"https://t.me/s/{ch}?q=" + urllib.parse.quote(w))
+        parts = re.split(rf'data-post="{re.escape(ch)}/(\d+)"', text, flags=re.I)
+        for n, body in zip(parts[1::2], parts[2::2]):
+            t, at = strip(body).lower(), re.search(r'datetime="(\d{4}-\d\d-\d\d)', body)
+            if at and "message_photo" in body and re.search(r"ramazon|рамазон", t) and re.search(r"taqvim|тақвим|saharlik|саҳарлик|iftor|ифтор", t):
+                if -45 <= (datetime.date.fromisoformat(at[1]) - guess).days <= 10:
+                    found[int(n)] = 1
+    return sorted(found, reverse=True)[:4]
+
+
+def calendar(j):
+    lat, lon, guess = float(j["lat"]), float(j["lon"]), datetime.date.fromisoformat(j["day"])
+    with tempfile.TemporaryDirectory() as d:
+        if j.get("file"):
+            fetch(j["file"], f"{d}/p")
+            return read_calendar(f"{d}/p", lat, lon, guess)
+        if not re.fullmatch(r"[A-Za-z]\w{3,31}", j.get("ch") or ""):
+            raise Fail("kanal yo'q")
+        posts = find_calendar(j["ch"], guess)
+        for n in posts:
+            try:
+                get_picture(j["ch"], n, j["chat"], f"{d}/p")
+                return {**read_calendar(f"{d}/p", lat, lon, guess), "link": f"https://t.me/{j['ch']}/{n}"}
+            except Exception as e:
+                print("taqvim:", n, type(e).__name__, hide(e), flush=True)
+        raise Fail("taqvim rasmi bor, lekin aniq o'qilmadi" if posts else "taqvim hali qo'yilmagan")
+
+
 def namoz(q):
     k = f"{q['date']}|{q.get('ch')}|{q['lat']}|{q['lon']}"
     with LOCK:
@@ -1029,6 +1194,10 @@ def drop(chat, r):
 
 def work(j, tick=lambda n: None):
     t0, kind, chat = time.time(), j.get("kind", "video"), j["chat"]
+    if kind == "taqvim":
+        j["meta"] = calendar(j)
+        print(f"tayyor: taqvim, {len(j['meta']['rows'])} kun, {time.time() - t0:.0f}s", flush=True)
+        return "taqvim"
     with tempfile.TemporaryDirectory() as d:
         src, mark = f"{d}/in", f"{d}/m"
         if kind in ("card", "daily"):
