@@ -11,7 +11,7 @@ BIG = API_ID.isdigit() and bool(API_HASH)
 API = os.environ.get("TG_API", "https://api.telegram.org")
 PRESET = os.environ.get("PRESET", "ultrafast")
 MB = 1024 * 1024
-VERSION = 21
+VERSION = 22
 MAX_MB = 200 if BIG else 20  # qabul qilinadigan video
 KEY = hashlib.sha256(("post-video:" + TOKEN).encode()).hexdigest()
 JOBS, LOCK, QUEUE = {}, threading.Lock(), queue.Queue()
@@ -1185,6 +1185,18 @@ def render(src, mark, m, d, tick=lambda n: None):
     return out, thumb if os.path.exists(thumb) else None, w, h, dur
 
 
+def demo_clip(d):
+    """Sinov videosi uchun 12 soniyalik oddiy fon: harakatni postsiz ko'rish uchun."""
+    from PIL import Image
+    top, bottom = (28, 74, 120), (226, 168, 110)
+    im = Image.new("RGB", (1, 960))
+    for y in range(960):
+        im.putpixel((0, y), tuple(round(a + (b - a) * y / 959) for a, b in zip(top, bottom)))
+    im.resize((540, 960)).save(f"{d}/fon.png")
+    ff("-loop", 1, "-framerate", 24, "-t", 12, "-i", f"{d}/fon.png", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", f"{d}/in.mp4")
+    return f"{d}/in.mp4"
+
+
 def drop(chat, r):
     try:
         tg("deleteMessage", chat_id=chat, message_id=r["message_id"])
@@ -1230,6 +1242,13 @@ def work(j, tick=lambda n: None):
             except Exception:
                 pass
             return r["photo"][-1]["file_id"]
+        if kind == "demo":
+            fetch(j["mark"]["file"], mark)
+            out, thumb, w, h, dur = render(demo_clip(d), mark, j["mark"], d, tick)
+            r = send_video(chat, out, thumb, w, h, dur)
+            print(f"tayyor: sinov videosi, {time.time() - t0:.0f}s", flush=True)
+            drop(chat, r)
+            return (r.get("video") or r.get("animation") or r["document"])["file_id"]
         get_video(j["file"], j.get("bytes", 0), src)
         t1 = time.time()
         if j.get("mark"):
@@ -1334,7 +1353,7 @@ class Web(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/ping":
             return self.reply(200, {"ok": True, "big": BIG, "max": MAX_MB, "v": VERSION}) if self.mine() else self.reply(403, {"ok": False})
-        rows = ["✅ Video server ishlayapti", "✅ BOT_TOKEN bor" if TOKEN else "❌ BOT_TOKEN yo'q: Environment bo'limiga qo'shing",
+        rows = [f"✅ Video server ishlayapti, {VERSION}-versiya", "✅ BOT_TOKEN bor" if TOKEN else "❌ BOT_TOKEN yo'q: Environment bo'limiga qo'shing",
                 "✅ 200 MB gacha video" if BIG else "➖ 20 MB gacha video (200 MB uchun API_ID va API_HASH kerak)"]
         self.reply(200, '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Video server</title>'
                    '<body style="font:18px/1.8 system-ui;max-width:600px;margin:40px auto;padding:0 16px">' + "<br>".join(rows), "text/html")
@@ -1367,7 +1386,7 @@ class Web(BaseHTTPRequestHandler):
             if new:
                 s = JOBS[j["id"]] = {"state": "wait", "at": time.time()}
                 QUEUE.put(j)
-        self.reply(200, {**s, "new": new})
+        self.reply(200, {**s, "new": new, "v": VERSION, "big": BIG, "max": MAX_MB})
 
     def log_message(self, *a):
         pass
