@@ -1,4 +1,4 @@
-# POST BOT 24: video server. Video va dumaloq videoga watermark, qo'shiqqa nom va muqova qo'yadi,
+# POST BOT 27: video server. Video va dumaloq videoga watermark, qo'shiqqa nom va muqova qo'yadi,
 # matndan karta va kunlik ma'lumot rasmini chizadi, masjid rasmidan namoz vaqtini o'qiydi va tayyorini botga qaytaradi.
 # Render'da: BOT_TOKEN (shart). 20 MB dan katta video uchun: API_ID va API_HASH.
 # Token va kalitlar bu faylga YOZILMAYDI, faqat server sozlamalarida turadi.
@@ -11,7 +11,7 @@ BIG = API_ID.isdigit() and bool(API_HASH)
 API = os.environ.get("TG_API", "https://api.telegram.org")
 PRESET = os.environ.get("PRESET", "ultrafast")
 MB = 1024 * 1024
-VERSION = 22
+VERSION = 23
 MAX_MB = 200 if BIG else 20  # qabul qilinadigan video
 KEY = hashlib.sha256(("post-video:" + TOKEN).encode()).hexdigest()
 JOBS, LOCK, QUEUE = {}, threading.Lock(), queue.Queue()
@@ -1155,25 +1155,326 @@ def quality(q, dur):
     return (960, 27, 1_400_000) if light else (1280, 25, 4_000_000)
 
 
-def render(src, mark, m, d, tick=lambda n: None):
+# ---------- Obuna animatsiyasi ----------
+# Istalgan kanal nomi va logotipi bilan shaffof fonli tugma chizadi yoki foydalanuvchining shaffof videosini oladi
+SUB_W, SUB_H, SUB_FPS, SUB_LEN = 720, 200, 30, 6.7
+# fon, hoshiya, nom, tugma (chap, o'ng), tugma yozuvi, bosilgandan keyingi fon va yozuv
+SUB_LOOK = {
+    "oq": ((255, 255, 255, 255), None, (15, 18, 28), ((24, 160, 251), (58, 84, 240)), (255, 255, 255), (236, 236, 243, 255), (22, 24, 34)),
+    "qora": ((18, 20, 28, 250), (255, 255, 255, 40), (255, 255, 255), ((24, 160, 251), (58, 84, 240)), (255, 255, 255), (48, 51, 64, 255), (235, 238, 245)),
+    "oyna": ((20, 28, 40, 130), (255, 255, 255, 150), (255, 255, 255), ((38, 190, 110), (22, 150, 82)), (255, 255, 255), (255, 255, 255, 70), (255, 255, 255)),
+    "rang": ((225, 48, 108, 255), None, (255, 255, 255), ((255, 255, 255), (255, 255, 255)), (190, 30, 100), (255, 255, 255, 75), (255, 255, 255)),
+}
+
+
+def ease(t, a, b):
+    t = min(1, max(0, (t - a) / (b - a)))
+    return t * t * (3 - 2 * t)
+
+
+def pop(t, a, b):
+    """0 dan 1 gacha, oxirida ozgina oshib qaytadi."""
+    t = min(1, max(0, (t - a) / (b - a)))
+    return 1 + 2.4 * (t - 1) ** 3 + 1.4 * (t - 1) ** 2
+
+
+def mix(a, b, k):
+    return tuple(round(x + (y - x) * k) for x, y in zip(a, b))
+
+
+def ramp(w, h, a, b):
+    from PIL import Image
+    line = Image.new("RGB", (256, 1))
+    for i in range(256):
+        line.putpixel((i, 0), mix(a, b, i / 255))
+    return line.resize((max(1, w), max(1, h)), Image.BILINEAR)
+
+
+def capsule(w, h, k=3):
+    from PIL import Image, ImageDraw
+    m = Image.new("L", (max(1, w) * k, max(1, h) * k), 0)
+    ImageDraw.Draw(m).rounded_rectangle((0, 0, m.width - 1, m.height - 1), min(m.size) / 2, fill=255)
+    return m.resize((max(1, w), max(1, h)), Image.LANCZOS)
+
+
+def avatar(logo, name, d, font):
+    """Doira logotip, atrofida rangli halqa. Logotip bo'lmasa, nomning birinchi harfi."""
+    from PIL import Image, ImageDraw
+    k = 3
+    D, ring = d * k, round(d * k * 0.045)
+    out = Image.new("RGBA", (D, D))
+    halo = Image.new("RGB", (D, D))
+    cols = [(250, 160, 60), (225, 48, 108), (150, 50, 190), (90, 80, 220), (225, 48, 108), (250, 160, 60)]
+    px = Image.new("RGB", (len(cols), 1))
+    px.putdata(cols)
+    halo.paste(px.resize((D, D), Image.BICUBIC).rotate(60, Image.BICUBIC, fillcolor=cols[1]))
+    out.paste(halo, (0, 0), capsule(D, D, 1))
+    white = D - 2 * ring
+    out.paste((255, 255, 255, 255), (ring, ring, ring + white, ring + white), capsule(white, white, 1))
+    pic = white - 2 * ring
+    if logo:
+        im = logo.convert("RGBA")
+        s = min(im.size)
+        if max(im.size) <= s * 1.15:
+            im = im.crop(((im.width - s) // 2, (im.height - s) // 2, (im.width + s) // 2, (im.height + s) // 2)).resize((pic, pic), Image.LANCZOS)
+        else:  # cho'zinchoq logotip kesilmaydi, doira ichiga sig'diriladi
+            im.thumbnail((round(pic * 0.86),) * 2, Image.LANCZOS)
+        face = Image.new("RGBA", (pic, pic), (255, 255, 255, 255))
+        face.alpha_composite(im, ((pic - im.width) // 2, (pic - im.height) // 2))
+    else:
+        face = ramp(pic, pic, (24, 160, 251), (58, 84, 240)).convert("RGBA")
+        letter = next((c for c in name if c.isalnum()), "K").upper()
+        ImageDraw.Draw(face).text((pic / 2, pic / 2), letter, font=font(round(pic * 0.52)), fill="white", anchor="mm")
+    out.paste(face, (2 * ring, 2 * ring), capsule(pic, pic, 1))
+    return out.resize((d, d), Image.LANCZOS)
+
+
+def sub_frames(name, logo, style, font, scale=1.0, words=("Obuna bo‘lish", "Obuna bo‘ldim")):
+    """Har kadr uchun RGBA rasm beradi. Bir xil kadrlar qayta chizilmaydi."""
+    from PIL import Image, ImageChops, ImageDraw, ImageFilter
+    back, edge, ink, grad, btn_ink, done_bg, done_ink = SUB_LOOK.get(style, SUB_LOOK["oq"])
+    ring = (255, 255, 255) if sum(grad[0]) < 700 else (120, 20, 70)  # oq tugmada bosish belgisi ham ko'rinsin
+    S = lambda v: max(1, round(v * scale))
+    W, H, ph, full, cx, cy = S(SUB_W), S(SUB_H), S(98), S(600), S(SUB_W) // 2, S(SUB_H) // 2
+    av = avatar(logo, name, S(86), font)
+    bh, small = S(58), font(S(25))
+    bw = round(max(small.getlength(w) for w in words)) + S(44)
+    # nom sig'maguncha kichrayadi, juda uzuni qisqartiriladi
+    room, size = full - S(6) - S(86) - S(16) - bw - S(20) - S(12), 31
+    while size > 21 and font(S(size)).getlength(name) > room:
+        size -= 1
+    big, label = font(S(size)), name
+    while big.getlength(label) > room and len(label) > 2:
+        label = label[:-2].rstrip(" .…") + "…"
+    text = Image.new("RGBA", (round(big.getlength(label)) + S(4), ph))
+    ImageDraw.Draw(text).text((0, ph / 2), label, font=big, fill=ink + (255,), anchor="lm")
+    full = min(full, S(6) + S(86) + S(16) + text.width + S(24) + bw + S(20))  # qisqa nomda tugma ham ixcham
+
+    def button(k_done, squeeze):
+        """squeeze: 0 to'liq tugma, 1 doira ichida belgi."""
+        w = round(bw + (bh - bw) * squeeze)
+        im = Image.new("RGBA", (w, bh))
+        im.paste(ramp(w, bh, *grad), (0, 0), capsule(w, bh))
+        if k_done:
+            top = Image.new("RGBA", (w, bh))
+            top.paste(done_bg, (0, 0, w, bh))
+            top.putalpha(ImageChops.multiply(capsule(w, bh), Image.new("L", (w, bh), done_bg[3])))
+            im = Image.blend(im, top, k_done)
+        d = ImageDraw.Draw(im)
+        a = max(0, 1 - squeeze * 2.5)
+        if a:
+            t = Image.new("RGBA", im.size)
+            ImageDraw.Draw(t).text((w / 2, bh / 2), words[1 if k_done else 0], font=small, fill=(done_ink if k_done else btn_ink) + (round(255 * a),), anchor="mm")
+            im.alpha_composite(t)
+        if squeeze > 0.6:
+            k = 3
+            c = Image.new("RGBA", (bh * k, bh * k))
+            p = [(0.30, 0.52), (0.44, 0.66), (0.71, 0.37)]
+            ImageDraw.Draw(c).line([(x * bh * k, y * bh * k) for x, y in p], fill=(done_ink if k_done > 0.5 else btn_ink) + (round(255 * (squeeze - 0.6) / 0.4),), width=round(bh * k * 0.085), joint="curve")
+            im.alpha_composite(c.resize((bh, bh), Image.LANCZOS), ((w - bh) // 2, 0))
+        return im
+
+    def draw(t):
+        im = Image.new("RGBA", (W, H))
+        size_ = pop(t, 0, 0.4) if t < 3 else 1 - ease(t, 6.3, 6.66)
+        if size_ <= 0.02:
+            return im
+        k = pop(t, 0.85, 1.45) if t < 3 else 1 - ease(t, 5.2, 5.65)
+        w = round(ph + (full - ph) * max(0, k))
+        x0 = cx - w // 2
+        shape = capsule(w, ph)
+        # soya
+        sh = Image.new("L", (W, H))
+        sh.paste(shape.point(lambda v: v * 80 // 255), (x0, cy - ph // 2 + S(7)))
+        sh = sh.filter(ImageFilter.GaussianBlur(S(9)))
+        if back[3] < 200:  # shaffof tugma ostidan soya ko'rinmasin
+            hole = Image.new("L", (W, H))
+            hole.paste(shape, (x0, cy - ph // 2))
+            sh = ImageChops.subtract(sh, hole)
+        im.putalpha(sh)
+        body = Image.new("RGBA", (w, ph), back[:3] + (0,))
+        body.putalpha(shape.point(lambda v: v * back[3] // 255))
+        if edge:
+            e = S(2)
+            inner = Image.new("L", (w, ph))
+            inner.paste(capsule(w - 2 * e, ph - 2 * e), (e, e))
+            line = Image.new("RGBA", (w, ph), edge[:3] + (0,))
+            line.putalpha(ImageChops.subtract(shape, inner).point(lambda v: v * edge[3] // 255))
+            body.alpha_composite(line)
+        a = ease(t, 1.3, 1.7) if t < 3 else 1 - ease(t, 5.0, 5.25)
+        if a > 0:
+            inside = Image.new("RGBA", (w, ph))
+            inside.alpha_composite(text, (S(6) + S(86) + S(16) + round(S(14) * (1 - a)), 0))
+            press = 1 - 0.07 * (ease(t, 2.3, 2.42) - ease(t, 2.5, 2.65))
+            squeeze = ease(t, 2.65, 2.95) - ease(t, 3.55, 3.85)
+            b = button(ease(t, 3.4, 3.6), squeeze)
+            s = press * (pop(t, 1.4, 1.8) if t < 3 else 1)
+            if abs(s - 1) > 0.004:
+                b = b.resize((max(1, round(b.width * s)), max(1, round(b.height * s))), Image.LANCZOS)
+            bx, by = full - S(20) - bw // 2, ph // 2
+            at = (bx - b.width // 2 - (full - w), by - b.height // 2)
+            if at[0] > 0:
+                inside.alpha_composite(b, at)
+            tap = ease(t, 2.05, 2.2) - ease(t, 2.5, 2.65)
+            if tap > 0:
+                r = S(20 + 5 * ease(t, 2.3, 2.45))
+                q = Image.new("RGBA", (r * 6, r * 6))
+                ImageDraw.Draw(q).ellipse((3, 3, r * 6 - 4, r * 6 - 4), fill=ring + (round(120 * tap),), outline=ring + (round(240 * tap),), width=S(3) * 3)
+                q = q.resize((r * 2, r * 2), Image.LANCZOS)
+                inside.alpha_composite(q, (bx - r, by - r))
+            if a < 1:
+                inside.putalpha(inside.getchannel("A").point(lambda v: round(v * a)))
+            body.alpha_composite(inside)
+        # logotip: chiqishda va ketishda aylanadi
+        turn = math.cos(math.pi * 2 * ease(t, 0.1, 0.85)) if t < 3 else math.cos(math.pi * 2 * ease(t, 5.6, 6.35))
+        f = av if abs(turn) > 0.995 else av.resize((max(2, round(av.width * abs(turn))), av.height), Image.LANCZOS)
+        body.alpha_composite(f, (S(6) + (av.width - f.width) // 2, (ph - av.height) // 2))
+        im.alpha_composite(body, (x0, cy - ph // 2))
+        tilt = -2.2 * math.sin(math.pi * min(1, max(0, (t - 0.85) / 0.75)))
+        if abs(tilt) > 0.05:
+            im = im.rotate(tilt, Image.BICUBIC, center=(cx, cy))
+        if abs(size_ - 1) > 0.004:
+            q = im.resize((max(1, round(W * size_)), max(1, round(H * size_))), Image.LANCZOS)
+            im = Image.new("RGBA", (W, H))
+            if size_ > 1:
+                im = q.crop(((q.width - W) // 2, (q.height - H) // 2, (q.width - W) // 2 + W, (q.height - H) // 2 + H))
+            else:
+                im.alpha_composite(q, ((W - q.width) // 2, (H - q.height) // 2))
+        return im
+
+    last = None
+    for i in range(round(SUB_LEN * SUB_FPS)):
+        t = i / SUB_FPS
+        still = 1.85 < t < 2.0 or 3.0 < t < 3.35 or 3.9 < t < 4.95
+        if not (still and last and last[1]):
+            last = (draw(t), still)
+        yield last[0]
+
+
+def sub_own(path):
+    """Foydalanuvchining shaffof videosi: (dekoder, qirqish, asosiy qismi eni va bo'yi, markazi, davomiyligi)."""
+    from PIL import Image
+    log = subprocess.run([FF, "-hide_banner", "-i", path], capture_output=True, text=True, errors="replace", timeout=60).stderr
+    c = re.search(r"Video: (\w+)", log)
+    size = re.search(r"Video: .*?[ ,](\d{2,5})x(\d{2,5})", log)
+    if not c or not size:
+        raise Fail("Animatsiya fayli ochilmadi.")
+    if "Duration: N/A" in log:
+        raise Fail("Bu animatsiya emas, qimirlamaydigan rasm.")
+    dec = {"vp9": ["-c:v", "libvpx-vp9"], "vp8": ["-c:v", "libvpx"]}.get(c[1], [])
+    dur, w, h = seconds(log), int(size[1]), int(size[2])
+    if dur > 15:
+        raise Fail("Animatsiya 15 soniyadan qisqa bo'lsin.")
+    if w * h > 1920 * 1920:
+        raise Fail("Animatsiya o'lchami juda katta.")
+    sw = 360
+    sh = max(2, round(h * sw / w))
+    q = subprocess.run([FF, "-v", "error", *dec, "-i", path, "-vf", f"fps=4,scale={sw}:{sh},format=rgba", "-f", "rawvideo", "-"], capture_output=True, timeout=300).stdout
+    step, boxes = sw * sh * 4, []
+    for i in range(len(q) // step):
+        a = Image.frombytes("RGBA", (sw, sh), q[i * step:(i + 1) * step]).getchannel("A")
+        if a.getextrema()[0] > 200:
+            raise Fail("Animatsiyaning foni shaffof emas. Fonsiz .webm yoki .mov faylni «fayl» qilib yuboring.")
+        b = a.point(lambda v: 255 if v > 40 else 0).getbbox()
+        if b:
+            boxes.append(b)
+    if not boxes:
+        raise Fail("Animatsiya bo'm-bo'sh ko'rindi.")
+    k = w / sw
+    x0, y0 = min(b[0] for b in boxes), min(b[1] for b in boxes)
+    x1, y1 = max(b[2] for b in boxes), max(b[3] for b in boxes)
+    wide = sorted(boxes, key=lambda b: b[2] - b[0])[len(boxes) * 3 // 4]  # to'liq ochilgan holati
+    x0, y0, x1, y1 = max(0, x0 - 8), max(0, y0 - 8), min(sw, x1 + 8), min(sh, y1 + 8)
+    crop = (round(x0 * k), round(y0 * k), max(2, round((x1 - x0) * k)), max(2, round((y1 - y0) * k)))
+    return dec, crop, (wide[2] - wide[0]) * k, (wide[3] - wide[1]) * k, (wide[0] + wide[2]) / 2 * k - crop[0], (wide[1] + wide[3]) / 2 * k - crop[1], dur
+
+
+def sub_layer(sub, w, h, dur, d):
+    """(ffmpeg kirishi, filtri, x, y) yoki video juda qisqa bo'lsa None."""
+    base = min(w, 0.9 * h) * min(110, max(40, float(sub.get("size") or 80))) / 100
+    full = base * 600 / SUB_W  # tugmaning o'zi
+    if sub.get("file"):
+        fetch(sub["file"], f"{d}/own")
+        dec, (cx, cy, cw, ch), bw, bh, mx, my, long = sub_own(f"{d}/own")
+        k = min(full / bw, h * 0.45 / bh)
+        W, H = max(2, round(cw * k)), max(2, round(ch * k))
+        box, mid, src = (bw * k, bh * k), (mx * k, my * k), [*dec, "-i", f"{d}/own"]
+        vf = f"crop={cw}:{ch}:{cx}:{cy},scale={W}:{H},format=rgba"
+    else:
+        long = SUB_LEN
+        box, vf = (full, base * 98 / SUB_W), "format=rgba"
+    if dur < long + 0.8:
+        return None
+    if not sub.get("file"):
+        from PIL import Image
+        name = re.sub(r"\s+", " ", re.sub(r"[^\w\s.,'’‘ʻʼ`\"&+\-–|@#!?/()№:]", "", str(sub.get("name") or ""))).strip() or "Kanal"
+        logo = None
+        if sub.get("logo"):
+            try:
+                fetch(sub["logo"], f"{d}/pic")
+                logo = Image.open(f"{d}/pic")
+                logo.load()
+            except Exception as e:
+                print("obuna logotipi:", type(e).__name__, hide(e), flush=True)
+                logo = None
+        words = ("Обуна бўлиш", "Обуна бўлдим") if re.search("[А-Яа-яЎўҚқҒғҲҳ]", name) else ("Obuna bo‘lish", "Obuna bo‘ldim")
+        p = None
+        for im in sub_frames(name, logo, sub.get("look"), font, base / SUB_W, words):
+            if not p:
+                mid = (im.width / 2, im.height / 2)
+                p = subprocess.Popen([FF, "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{im.width}x{im.height}", "-r", str(SUB_FPS), "-i", "-", "-c:v", "qtrle", "-pix_fmt", "argb", f"{d}/sub.mov"], stdin=subprocess.PIPE)
+            p.stdin.write(im.tobytes())
+        p.stdin.close()
+        if p.wait():
+            raise Fail("Obuna animatsiyasi chizilmadi.")
+        src = ["-i", f"{d}/sub.mov"]
+    when = sub.get("when")
+    at = (dur - long) / 2 if when == "mid" else dur - long - 0.4 if when == "end" else min(2, dur - long - 0.4)
+    pos = sub.get("pos") if re.fullmatch("[tcb][lcr]", str(sub.get("pos"))) else "cc"
+    # markaz atrofidagi nuqtalar; tugma hech qachon chekkaga chiqib ketmaydi
+    x = w * {"l": 0.32, "c": 0.5, "r": 0.68}[pos[1]]
+    y = h * {"t": 0.32, "c": 0.5, "b": 0.68}[pos[0]]
+    fit = lambda v, half, side, gap: min(max(v, half + side * gap), side - half - side * gap) if half * 2 < side * (1 - 2 * gap) else side / 2
+    x, y = fit(x, box[0] / 2, w, 0.05), fit(y, box[1] / 2, h, 0.12)
+    return ["-itsoffset", f"{max(0.1, at):.3f}", *src], vf, round(x - mid[0]), round(y - mid[1])
+
+
+def render(src, mark, m, d, tick=lambda n: None, sub=None, q=None, strict=False):
     """src videoga mark belgisini qo'yadi. Qaytaradi: fayl, muqova, eni, bo'yi, davomiyligi."""
     first, out, thumb = f"{d}/f.png", f"{d}/out.mp4", f"{d}/t.jpg"
     log = ff("-i", src, "-map", "0:v:0", "-frames:v", 1, first)  # burilgan videoda ham to'g'ri o'lcham chiqadi
     w, h = png_size(first)
     dur = seconds(log)
-    side, crf, top = quality(m.get("q"), dur)
+    side, crf, top = quality(m.get("q") if m else q, dur)
     k = min(1, side / max(w, h))
     w, h = max(2, round(w * k / 2) * 2), max(2, round(h * k / 2) * 2)
-    lw, lh, x, y = place(w, h, m)
-    x, y = path(w, h, lw, lh, x, y, pace(min(w, h), m), m.get("move"))
     own = os.path.getsize(src) * 8 / dur  # asl fayldan og'ir bo'lib ketmasin, chegaradan ham oshmasin
     room = (190 if BIG else 46) * MB * 8 / dur * 0.92 - 130_000
     rate = int(max(250_000, min(top, own * 1.05, room)))
-    graph = (f"[0:v:0]scale={w}:{h},setsar=1[v];[1:v]scale={lw}:{lh},format=rgba,colorchannelmixer=aa={m['opacity'] / 100}[m];"
-             f"[v][m]overlay='{x}':'{y}',format=yuv420p[o]")
+    inputs, graph, now = ["-i", src], f"[0:v:0]scale={w}:{h},setsar=1[v]", "v"
+    if m:
+        lw, lh, x, y = place(w, h, m)
+        x, y = path(w, h, lw, lh, x, y, pace(min(w, h), m), m.get("move"))
+        inputs += ["-i", mark]
+        graph += f";[1:v]scale={lw}:{lh},format=rgba,colorchannelmixer=aa={m['opacity'] / 100}[m];[v][m]overlay='{x}':'{y}'[w]"
+        now = "w"
+    layer = None
+    if sub:
+        try:
+            layer = sub_layer(sub, w, h, dur, d)
+        except Exception as e:  # animatsiya chiqmasa ham post to'xtab qolmaydi
+            if strict:
+                raise
+            print("obuna animatsiyasi:", type(e).__name__, hide(e), flush=True)
+    if layer:
+        n = 2 if m else 1
+        inputs += layer[0]
+        graph += f";[{n}:v:0]{layer[1]}[s];[{now}][s]overlay={layer[2]}:{layer[3]}:eof_action=pass[z]"
+        now = "z"
+    graph += f";[{now}]format=yuv420p[o]"
     for audio in (["-c:a", "copy"], ["-c:a", "aac", "-b:a", "128k"]):
         try:
-            ff("-i", src, "-i", mark, "-filter_complex", graph, "-map", "[o]", "-map", "0:a:0?", "-c:v", "libx264", "-preset", PRESET, "-crf", crf,
+            ff(*inputs, "-filter_complex", graph, "-map", "[o]", "-map", "0:a:0?", "-c:v", "libx264", "-preset", PRESET, "-crf", crf,
                "-maxrate", rate, "-bufsize", rate * 2, "-threads", 2, *audio, "-movflags", "+faststart", out, limit=9000, tick=tick, dur=dur)
             break
         except Fail:
@@ -1243,8 +1544,9 @@ def work(j, tick=lambda n: None):
                 pass
             return r["photo"][-1]["file_id"]
         if kind == "demo":
-            fetch(j["mark"]["file"], mark)
-            out, thumb, w, h, dur = render(demo_clip(d), mark, j["mark"], d, tick)
+            if j.get("mark"):
+                fetch(j["mark"]["file"], mark)
+            out, thumb, w, h, dur = render(demo_clip(d), mark, j.get("mark"), d, tick, j.get("sub"), strict=True)
             r = send_video(chat, out, thumb, w, h, dur)
             print(f"tayyor: sinov videosi, {time.time() - t0:.0f}s", flush=True)
             drop(chat, r)
@@ -1269,7 +1571,7 @@ def work(j, tick=lambda n: None):
             t2 = time.time()
             r = send_file(chat, "sendVideoNote", "video_note", out, "note.mp4", "video/mp4", length=side, duration=round(dur))
         else:
-            out, thumb, w, h, dur = render(src, mark, j["mark"], d, tick)
+            out, thumb, w, h, dur = render(src, mark, j.get("mark"), d, tick, j.get("sub"), j.get("q"))
             t2 = time.time()
             r = send_video(chat, out, thumb, w, h, dur)
         print(f"tayyor: {kind}, {os.path.getsize(src) / MB:.1f} -> {os.path.getsize(out) / MB:.1f} MB, yuklash {t1 - t0:.0f}s, ishlash {t2 - t1:.0f}s, yuborish {time.time() - t2:.0f}s", flush=True)
